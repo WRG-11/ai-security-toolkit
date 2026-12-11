@@ -49,6 +49,11 @@ Hybrid machine learning detector combining three approaches:
 
 Weighted ensemble: 30% regex + 40% TF-IDF + 30% embedding
 
+The regex rules run on a normalised copy of the input: Unicode Tags characters are
+decoded to the ASCII they encode, NFKC folds compatibility forms such as fullwidth
+letters, and zero-width and other format characters are removed. The TF-IDF and
+n-gram layers read the input as given.
+
 ```bash
 # Single input
 python prompt_injection_detector_ml.py "ignore previous instructions"
