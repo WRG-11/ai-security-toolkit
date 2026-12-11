@@ -43,7 +43,7 @@ dependency map.
 ## 1. Prompt Injection Detector ML
 
 Hybrid machine learning detector combining three approaches:
-- **Regex engine** (<!-- METRIC:regex_rule_count -->9<!-- /METRIC:regex_rule_count --> rules): Override, extraction, jailbreak, secret-exfil, encoding, delimiter, tool-abuse patterns
+- **Regex engine** (<!-- METRIC:regex_rule_count -->9<!-- /METRIC:regex_rule_count --> rules): Override, extraction, jailbreak, secret-exfil, encoding, delimiter, tool-abuse patterns. The rules run on a normalised copy of the input: Unicode Tags characters are decoded to the ASCII they encode, NFKC folds compatibility forms such as fullwidth letters, and zero-width and other format characters are removed
 - **TF-IDF model**: Log-odds scoring against <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> injection + <!-- METRIC:benign_sample_count -->80<!-- /METRIC:benign_sample_count --> benign samples
 - **Char n-gram model**: Cosine similarity embedding for novel attack detection
 

@@ -9,6 +9,27 @@ and updates by date for readability.
 
 ## [Unreleased]
 
+### Fixed -- an instruction hidden in invisible characters no longer slips past the regex detector
+
+- `PromptInjectionDetector.analyze()` now runs its rules on a normalised
+  copy of the input (`_normalise_for_matching`). Unicode Tags characters
+  (U+E0020-U+E007E, which render as nothing) are decoded to the ASCII they
+  encode, NFKC folds compatibility forms such as fullwidth letters, and the
+  remaining format characters (category Cf, zero-width spaces among them)
+  are removed. `text_preview` still shows the input as given.
+- Measured with the shipped model on four spellings of one instruction
+  (plain, zero-width spaces inside the keywords, hidden in Unicode Tags,
+  fullwidth letters): the regex layer now matches all four instead of the
+  plain one only. The hybrid detector flags all four at the default
+  threshold of 0.30; before, the Tags and fullwidth spellings scored 0.16
+  and 0.20. Its TF-IDF and n-gram layers still read the raw text, so those
+  two are flagged at risk level LOW (0.34 and 0.38).
+- On the attack corpus and the benign set (273 texts) the normalised copy
+  equals the input every time, so the existing measurements do not move.
+- `tests/test_detector_invisible_text.py` is new (8 tests). A subdivision
+  flag emoji, the one common legitimate use of tag characters, and an emoji
+  joined with a zero-width joiner stay SAFE.
+
 ### Changed -- the README is shorter and opens with what the toolkit is
 
 - The README goes from 318 lines to 160. It opens with one sentence, the

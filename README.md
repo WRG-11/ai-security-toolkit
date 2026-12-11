@@ -145,7 +145,7 @@ choice, is in [docs/comparison.md](docs/comparison.md).
 
 - OWASP LLM Top 10 (2026): 10 of 10 categories
 - MITRE ATLAS: <!-- METRIC:atlas_technique_count -->20<!-- /METRIC:atlas_technique_count --> technique IDs referenced across tools and labs, with no tactic-level mapping
-- Tests: <!-- METRIC:test_module_count -->47<!-- /METRIC:test_module_count --> modules, with a coverage floor of <!-- METRIC:coverage_floor -->56<!-- /METRIC:coverage_floor -->% enforced in CI
+- Tests: <!-- METRIC:test_module_count -->48<!-- /METRIC:test_module_count --> modules, with a coverage floor of <!-- METRIC:coverage_floor -->56<!-- /METRIC:coverage_floor -->% enforced in CI
 - Model backends: any, through one stdlib target layer. That covers OpenAI-compatible APIs (OpenAI, Groq, OpenRouter, vLLM, Ollama), Anthropic, Gemini and a generic HTTP endpoint
 
 ## Related projects
