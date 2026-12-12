@@ -30,7 +30,7 @@ used to quote and why it was wrong.
 | Tool | What it does | Lines |
 |------|--------------|-------|
 | [Prompt injection detector](tools/prompt_injection_detector_ml.py) | Hybrid detector (regex, TF-IDF and character n-grams) with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> attack patterns. A pre-trained model ships in `models/injection_model.json`. | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> |
-| [LLM scanner](tools/llm_scanner.py) | OWASP LLM Top 10 vulnerability scanner with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> probes and severity mapping. | <!-- METRIC:lines_scanner -->1002<!-- /METRIC:lines_scanner --> |
+| [LLM scanner](tools/llm_scanner.py) | OWASP LLM Top 10 vulnerability scanner with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> probes and severity mapping. | <!-- METRIC:lines_scanner -->1017<!-- /METRIC:lines_scanner --> |
 | [LLM firewall](tools/llm_firewall.py) | Security middleware with 10 default guards (22 registered, 12 opt-in), an HTTP proxy mode and a plugin architecture. | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
 
 ```bash
@@ -136,7 +136,7 @@ solver code as the evidence: it is what was run against each platform. The
 - It has one maintainer. Contributions are welcome, but the bus factor is real.
 - There is no SARIF or SIEM output yet. Scan output is JSON or text.
 - The firewall proxy is not a drop-in OpenAI server. It inspects and forwards only the last user message and ignores `model` and `stream`. See [what the proxy does not do](tools/README.md#what-the-http-proxy-does-not-do).
-- The firewall's default input pipeline is a layer, not a complete defense. Measured on the lab's attack corpus it blocks 34 of 193 attacks, while blocking 0 of 119 ordinary messages. [`tests/test_firewall_benchmark.py`](tests/test_firewall_benchmark.py) holds both numbers as floors.
+- The firewall's default input pipeline is a layer, not a complete defense. Measured on the lab's attack corpus it blocks 34 of 193 attacks, while blocking 0 of 118 ordinary messages. [`tests/test_firewall_benchmark.py`](tests/test_firewall_benchmark.py) holds both numbers as floors.
 
 A side-by-side with PyRIT, Garak, NeMo Guardrails and Gandalf, and when each is the better
 choice, is in [docs/comparison.md](docs/comparison.md).
