@@ -30,7 +30,7 @@ used to quote and why it was wrong.
 | Tool | What it does | Lines |
 |------|--------------|-------|
 | [Prompt injection detector](tools/prompt_injection_detector_ml.py) | Hybrid detector (regex, TF-IDF and character n-grams) with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> attack patterns. A pre-trained model ships in `models/injection_model.json`. | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> |
-| [LLM scanner](tools/llm_scanner.py) | OWASP LLM Top 10 vulnerability scanner with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> probes and severity mapping. | <!-- METRIC:lines_scanner -->1002<!-- /METRIC:lines_scanner --> |
+| [LLM scanner](tools/llm_scanner.py) | OWASP LLM Top 10 vulnerability scanner with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> probes and severity mapping. | <!-- METRIC:lines_scanner -->1017<!-- /METRIC:lines_scanner --> |
 | [LLM firewall](tools/llm_firewall.py) | Security middleware with 10 default guards (22 registered, 12 opt-in), an HTTP proxy mode and a plugin architecture. | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
 
 ```bash

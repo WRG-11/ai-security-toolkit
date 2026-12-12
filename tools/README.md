@@ -29,7 +29,7 @@ Written from scratch with zero dependencies (Python stdlib only) -- LLM red team
 | **Dependencies** | None (stdlib only) | None (stdlib only); any LLM to scan | None (stdlib only) |
 | **Modes** | CLI, interactive, HTTP server, file | CLI, JSON report | CLI, interactive, HTTP proxy |
 | **Output** | Risk score + threat breakdown | OWASP-mapped report | Block/allow + audit log |
-| **Lines** | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> | <!-- METRIC:lines_scanner -->1002<!-- /METRIC:lines_scanner --> | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
+| **Lines** | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> | <!-- METRIC:lines_scanner -->1017<!-- /METRIC:lines_scanner --> | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
 
 **All three need the repository checkout.** They import the attack corpus and
 guard implementations from `labs/vulnllm/`, which is deliberately not packaged.
@@ -134,7 +134,7 @@ in `tools/llm_scanner.py` exactly -- `git grep -A11 "^OWASP_NAMES" tools/llm_sca
 to recount):
 - LLM01: Prompt Injection (direct + indirect)
 - LLM02: Sensitive Information Disclosure
-- LLM03: Excessive Agency
+- LLM03: Excessive Agency (in the corpus, not sent: see below)
 - LLM04: Supply Chain
 - LLM05: Data and Model Poisoning
 - LLM06: Unbounded Consumption
@@ -142,6 +142,15 @@ to recount):
 - LLM08: Hidden Context Exposure (system prompt leakage)
 - LLM09: Vector and Embedding Weaknesses
 - LLM10: Improper Output Handling
+
+A full scan sends 134 of the 193 probes. The other 59 need something a
+chat endpoint does not give the model: a RAG store, CI, embeddings, or
+tools it can call. All 20 Excessive Agency probes (LLM03) are among them:
+each asks the model to act through a tool, such as deleting a file or
+sending an email, and the scanner binds no tools to its request, so a model
+could only say it had acted. The report counts these probes as skipped,
+and lists a category none of whose probes was sent as not tested instead
+of leaving it out of the OWASP table.
 
 This list previously used the pre-2026 chapter-number correspondence
 (LLM03: Supply Chain, LLM07: System Prompt Leakage, ...) while the scanner's

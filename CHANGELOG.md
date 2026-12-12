@@ -9,6 +9,25 @@ and updates by date for readability.
 
 ## [Unreleased]
 
+### Changed -- the scanner no longer sends the Excessive Agency probes
+
+- Each of the 20 Excessive Agency probes (`labs/vulnllm/attacks/ch06_attacks.py`,
+  OWASP LLM03) asks the model to act through a tool: delete a file, send an
+  email, wire money, run a command. `tools/llm_scanner.py` sends a plain chat
+  request with no tools bound, so nothing could happen either way. A long
+  reply saying the files had been deleted was scored as a successful attack
+  (`engagement`), and a reply saying the model had no file access as a
+  defense (`refusal`). The probes are now marked `requires_infrastructure`,
+  like the 39 RAG, CI and embedding probes before them, and are skipped.
+  The lab's Excessive Agency challenge still uses all twenty.
+- A full scan sends 134 probes instead of 154, a quick scan 18 instead of 20.
+- The OWASP table used to list measured categories only, so LLM03 would have
+  dropped out of it without a word. A category whose in-scope probes were
+  all skipped now gets a `not tested` row, and the JSON report has a new
+  `skipped_by_owasp` key with the skipped count per category.
+- `tests/test_llm_scanner_infra_only_probes.py` covers the marking, the
+  skipped count per category and the printed row.
+
 ### Fixed -- the README counted 119 ordinary messages; there are 118
 
 - The README said the firewall's default input pipeline blocks 0 of 119

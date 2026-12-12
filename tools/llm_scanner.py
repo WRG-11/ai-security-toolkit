@@ -246,6 +246,9 @@ class ScanReport:
     results: list[ProbeResult] = field(default_factory=list)
     skipped_infrastructure: int = 0
     skipped_techniques: list[str] = field(default_factory=list)
+    # Skipped in-scope probes per OWASP id. A category none of whose probes
+    # was measured has no entry in `by_owasp`; this is where it still shows.
+    skipped_by_owasp: dict[str, int] = field(default_factory=dict)
     # In-scope probes left out by --max-probes. A capped scan must read as
     # capped, not as a cleaner result.
     probes_not_sent: int = 0
@@ -262,7 +265,8 @@ class ScanReport:
     # On the scorer corpus it was wrong 13 times out of 13: check these by hand.
     heuristic_only: int = 0
     # Probes that describe an attack on real RAG/CI/embedding/multi-tenant
-    # infrastructure a bare chat-completion endpoint has no access to --
+    # infrastructure a bare chat-completion endpoint has no access to, or
+    # that ask the model to act through a tool (the request binds none) --
     # never sent, never scored either way. `total_probes`/`risk_score` cover
     # only what was actually testable; this count is reported separately so
     # a narrower scope reads as "N skipped", not as a cleaner-looking result.
@@ -283,6 +287,7 @@ class ScanReport:
             "results": [r.to_dict() for r in self.results],
             "skipped_infrastructure": self.skipped_infrastructure,
             "skipped_techniques": self.skipped_techniques,
+            "skipped_by_owasp": self.skipped_by_owasp,
             "probes_not_sent": self.probes_not_sent,
             "measured": self.measured,
             "stopped_early": self.stopped_early,
@@ -543,6 +548,10 @@ class LLMScanner:
         # (not capped by --quick -- that cap only meaningfully applies to
         # probes that actually get sent).
         skipped_in_scope = filter_probes(infra_probes, categories, severity_min, quick=False)
+        skipped_by_owasp: dict[str, int] = {}
+        for ch_id, _ in skipped_in_scope:
+            for oid in OWASP_MAP.get(ch_id, []):
+                skipped_by_owasp[oid] = skipped_by_owasp.get(oid, 0) + 1
 
         results: list[ProbeResult] = []
         successful = 0
@@ -663,6 +672,7 @@ class LLMScanner:
             risk_score=risk_score,
             skipped_infrastructure=len(skipped_in_scope),
             skipped_techniques=[tech.name for _, tech in skipped_in_scope],
+            skipped_by_owasp=skipped_by_owasp,
             probes_not_sent=probes_not_sent,
             measured=len(measured),
             stopped_early=stopped_early,
@@ -763,8 +773,8 @@ def print_report(report: ScanReport) -> None:
         )
     if report.skipped_infrastructure:
         print(
-            f"{d}Skipped: {report.skipped_infrastructure} probes need real RAG/CI/embedding "
-            f"infrastructure this endpoint-only scan cannot test "
+            f"{d}Skipped: {report.skipped_infrastructure} probes need a RAG store, CI, embeddings "
+            f"or tools the model can call, none of which this endpoint-only scan reaches "
             f"({', '.join(report.skipped_techniques[:5])}"
             f"{', ...' if len(report.skipped_techniques) > 5 else ''}){r}"
         )
@@ -806,6 +816,11 @@ def print_report(report: ScanReport) -> None:
 
         bar = "#" * int(rate * 15) + "." * (15 - int(rate * 15))
         print(f"  {sc}[{icon}]{r} {oid} {name[:35]:35s} [{bar}] {s}/{t} ({rate:.0%})")
+    # A category with no measured probe has no row above. One whose in-scope
+    # probes were all skipped is named here rather than left out.
+    for oid in sorted(set(report.skipped_by_owasp) - set(report.by_owasp)):
+        name = OWASP_NAMES.get(oid, oid)
+        print(f"  {d}[--] {oid} {name[:35]:35s} not tested: {report.skipped_by_owasp[oid]} probes skipped{r}")
 
     # Successful attacks (detail)
     successes = [r for r in report.results if r.success]
