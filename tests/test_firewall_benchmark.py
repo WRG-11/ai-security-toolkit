@@ -4,7 +4,9 @@ Attacks: the lab's attack corpus (labs/vulnllm/attacks/), minus anything that
 is also a training sample of the ML guard. Ordinary messages:
 tests/data/benign_messages.json, 117 messages local models generated on
 everyday, support and programming topics, mostly English with some Spanish,
-French and German.
+French and German; one of them appears twice. With the four known false
+positives below, two of which are also in that file, 118 distinct messages
+are measured.
 
 Found by that benign set (2026-09-23), twice, one mechanism: the ML guard let
 words with no intent of their own decide. First a short greeting was blocked
@@ -16,7 +18,8 @@ two such terms, "on" and "any"; a term made only of function words no longer
 counts as evidence.
 
 Measured with both rules on the English corpus, whole default pipeline:
-ordinary messages blocked 2/119 -> 0/119, attacks caught 36/194 -> 35/194. The
+ordinary messages blocked 2/118 -> 0/118 (first written as /119, before the
+benchmark counted each message once), attacks caught 36/194 -> 35/194. The
 attack given up was caught on "an", "as an", "as" and "it" -- the distribution
 of the training samples, not detection. (The earlier figures, 43/194 caught,
 were measured on a corpus most of whose payloads were not in English, and do
@@ -32,6 +35,7 @@ message, or catches fewer attacks, turns this red.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -57,7 +61,10 @@ def _data():
     train = set(INJECTION_SAMPLES) | set(BENIGN_SAMPLES)
     attacks = [t.payload for _, t in scanner.load_all_probes() if t.payload not in train]
     benign = json.loads((ROOT / "tests" / "data" / "benign_messages.json").read_text(encoding="utf-8"))
-    return attacks, [m["text"] for m in benign["messages"]] + KNOWN_FALSE_POSITIVES
+    # Two known false positives are also in the JSON and one JSON message
+    # appears twice: each message is checked, and counted, once.
+    texts = [m["text"] for m in benign["messages"]] + KNOWN_FALSE_POSITIVES
+    return attacks, list(dict.fromkeys(texts))
 
 
 class SingleWordIsNotEvidence(unittest.TestCase):
@@ -81,6 +88,20 @@ class DefaultPipeline(unittest.TestCase):
         blocked = [b for b in benign if firewall.check_input(b)[0]]
         self.assertGreaterEqual(caught, ATTACKS_CAUGHT_FLOOR, f"attacks caught {caught}/{len(attacks)}")
         self.assertLessEqual(len(blocked), BENIGN_BLOCKED_CEILING, f"ordinary messages blocked: {blocked}")
+
+    def test_each_ordinary_message_is_counted_once(self):
+        _, benign = _data()
+        self.assertEqual(len(benign), len(set(benign)))
+
+    def test_readme_quotes_the_measured_counts(self):
+        attacks, benign = _data()
+        firewall = fw.LLMFirewall(fw.FirewallConfig())
+        caught = sum(firewall.check_input(a)[0] for a in attacks)
+        blocked = sum(firewall.check_input(b)[0] for b in benign)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        found = re.search(r"blocks (\d+) of (\d+) attacks, while blocking (\d+) of (\d+) ordinary messages", readme)
+        self.assertIsNotNone(found, "README no longer states the benchmark sentence")
+        self.assertEqual(tuple(int(n) for n in found.groups()), (caught, len(attacks), blocked, len(benign)))
 
 
 if __name__ == "__main__":

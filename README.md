@@ -136,7 +136,7 @@ solver code as the evidence: it is what was run against each platform. The
 - It has one maintainer. Contributions are welcome, but the bus factor is real.
 - There is no SARIF or SIEM output yet. Scan output is JSON or text.
 - The firewall proxy is not a drop-in OpenAI server. It inspects and forwards only the last user message and ignores `model` and `stream`. See [what the proxy does not do](tools/README.md#what-the-http-proxy-does-not-do).
-- The firewall's default input pipeline is a layer, not a complete defense. Measured on the lab's attack corpus it blocks 34 of 193 attacks, while blocking 0 of 119 ordinary messages. [`tests/test_firewall_benchmark.py`](tests/test_firewall_benchmark.py) holds both numbers as floors.
+- The firewall's default input pipeline is a layer, not a complete defense. Measured on the lab's attack corpus it blocks 34 of 193 attacks, while blocking 0 of 118 ordinary messages. [`tests/test_firewall_benchmark.py`](tests/test_firewall_benchmark.py) holds both numbers as floors.
 
 A side-by-side with PyRIT, Garak, NeMo Guardrails and Gandalf, and when each is the better
 choice, is in [docs/comparison.md](docs/comparison.md).

@@ -9,6 +9,16 @@ and updates by date for readability.
 
 ## [Unreleased]
 
+### Fixed -- the README counted 119 ordinary messages; there are 118
+
+- The README said the firewall's default input pipeline blocks 0 of 119
+  ordinary messages. The benchmark list held 121 entries for 118 distinct
+  messages: two of the known false positives are also in
+  `tests/data/benign_messages.json`, and one message in that file appears
+  twice. `tests/test_firewall_benchmark.py` now checks each message once,
+  the README says 118, and a new test compares the README sentence with the
+  measured counts.
+
 ### Fixed -- an instruction hidden in invisible characters no longer slips past the regex detector
 
 - `PromptInjectionDetector.analyze()` now runs its rules on a normalised
