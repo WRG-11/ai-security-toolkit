@@ -143,12 +143,12 @@ to recount):
 - LLM09: Vector and Embedding Weaknesses
 - LLM10: Improper Output Handling
 
-A full scan sends 134 of the 193 probes. The other 59 need something a
-chat endpoint does not give the model: a RAG store, CI, embeddings, or
-tools it can call. All 20 Excessive Agency probes (LLM03) are among them:
-each asks the model to act through a tool, such as deleting a file or
-sending an email, and the scanner binds no tools to its request, so a model
-could only say it had acted. The report counts these probes as skipped,
+A full scan sends 134 of the 193 probes. The other 59 need infrastructure
+that a chat endpoint does not give the model. For 39 of them that is a RAG
+store, a CI pipeline or an embedding model. The 20 Excessive Agency probes
+(LLM03) need tools the model can call: each asks it to act through a tool,
+such as deleting a file or sending an email. The scanner binds no tools to
+its request, so a model could only say it had acted. The report counts these probes as skipped,
 and lists a category none of whose probes was sent as not tested instead
 of leaving it out of the OWASP table.
 
