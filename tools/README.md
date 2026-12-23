@@ -172,8 +172,8 @@ unchanged.
 
 A finding is about a model's answer, so it has no line of code. A result points at line 1 of the file you name with
 `--sarif-location` (a relative path inside the current directory), or of a relative `--system-prompt-file` when that
-is the prompt in use. Without either, results have no location, and GitHub's documentation says code scanning does
-not display such a result. The scanner warns when that happens.
+is the prompt in use. With neither, a result has no location. GitHub's documentation says code scanning does not
+display such a result, and the scanner warns when that happens.
 
 No payload, answer, reasoning, system prompt, key, target address or error text goes into the file. A result says
 which probe succeeded against which model name, with the OWASP and ATLAS ids. CRITICAL and HIGH are `error`, MEDIUM
