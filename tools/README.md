@@ -100,7 +100,7 @@ OWASP LLM Top 10 vulnerability scanner — sends
 attack probes and analyzes responses, against any LLM (see *Which LLM* below).
 
 ```bash
-# How many requests would a quick scan send? Sends nothing.
+# How many requests would a quick scan send? Sends nothing, but the key must be set.
 python llm_scanner.py --provider openai --model <model> --quick --dry-run
 
 # Quick scan (2 probes per OWASP category), repeatable where the model allows

@@ -35,7 +35,7 @@ used to quote and why it was wrong.
 
 ```bash
 python tools/llm_scanner.py --provider ollama --model <local-model> --quick
-python tools/llm_scanner.py --provider openai --model <model> --quick --dry-run   # count first, pay later
+python tools/llm_scanner.py --provider openai --model <model> --quick --dry-run   # with the key set: counts, sends nothing
 python tools/llm_firewall.py --proxy --port 8080 --provider anthropic --model <model>
 ```
 
