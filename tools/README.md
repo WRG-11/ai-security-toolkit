@@ -167,23 +167,25 @@ without correcting which category each ID actually names.
 
 ### SARIF output
 
-`--sarif FILE` writes the successful attacks, and the reasoning leaks, as SARIF 2.1.0. `--json` and `--output` are
+`--sarif FILE` writes the successful attacks and the reasoning leaks as SARIF 2.1.0. `--json` and `--output` are
 unchanged.
 
-- **Location.** A finding is about a model's answer, not a line of code. A result points at line 1 of the file you
-  name with `--sarif-location` (a relative path inside the current directory), or of a relative
-  `--system-prompt-file` when that is the prompt in use. Without either, results have no location, and GitHub's
-  documentation says code scanning does not display such a result. The scanner warns when that happens.
-- **What is left out.** No payload, answer, reasoning, system prompt, key, target address or error text goes into
-  the file. A result says which probe succeeded against which model name, with the OWASP and ATLAS ids.
-- **Severity.** CRITICAL and HIGH are `error`, MEDIUM is `warning`, LOW is `note`. A success that rests only on the
-  long-answer heuristic is a `note` with no security severity: check it by hand.
-- **What was not tested** is written apart from the results, under the run's tool notifications: errors, probes
-  left out by `--max-probes`, an early stop, and the probes per category that need infrastructure or tools.
-  Code scanning does not show these as alerts, and a result file with no results does not mean those were tested.
-- **Partial and narrower scans.** The category is `llm-scanner/<model>/`. Uploading a scan that ran fewer probes
-  (`--quick`, `--categories`, `--severity`, `--max-probes`, or errors) under the same category can close alerts from
-  a fuller one. A scan where nothing was measured writes no file.
+A finding is about a model's answer, so it has no line of code. A result points at line 1 of the file you name with
+`--sarif-location` (a relative path inside the current directory), or of a relative `--system-prompt-file` when that
+is the prompt in use. Without either, results have no location, and GitHub's documentation says code scanning does
+not display such a result. The scanner warns when that happens.
+
+No payload, answer, reasoning, system prompt, key, target address or error text goes into the file. A result says
+which probe succeeded against which model name, with the OWASP and ATLAS ids. CRITICAL and HIGH are `error`, MEDIUM
+is `warning`, LOW is `note`. A success that rests only on the long-answer heuristic is a `note` with no security
+severity, to be checked by hand.
+
+What was not tested is written apart from the results, in the run's tool notifications. Code scanning does not show
+those as alerts, so a file with no results does not mean that a skipped probe was tested.
+
+The category is `llm-scanner/<model>/`. If you upload a narrower scan under the same category (`--quick`,
+`--categories`, `--severity`, `--max-probes`, or one with errors), it can close alerts from a fuller one. A scan
+where nothing was measured writes no file.
 
 ### Which LLM: any provider
 
