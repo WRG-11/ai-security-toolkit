@@ -9,6 +9,15 @@ and updates by date for readability.
 
 ## [Unreleased]
 
+### Added -- SARIF output for the scanner
+
+- `tools/llm_scanner.py --sarif FILE` writes successful attacks and reasoning leaks as SARIF 2.1.0, with the
+  standard library only. `--sarif-location PATH` names the file in your repository that results point at; a
+  relative `--system-prompt-file` is used when it is the prompt in use.
+- The file holds no payload, answer, reasoning, system prompt, address or error text. What was not tested is
+  listed apart from the results, and a scan that measured nothing writes no file.
+- `--json` and `--output` are unchanged.
+
 ### Changed -- the scanner no longer sends the Excessive Agency probes
 
 - Each of the 20 Excessive Agency probes (`labs/vulnllm/attacks/ch06_attacks.py`,

@@ -18,6 +18,9 @@ puts it next to the frameworks most people reach for first.
 - You want documented techniques beyond stock framework probes
 - You need a comparison baseline before adopting PyRIT, Garak or NeMo
 
+`llm-scanner` can write its findings as SARIF 2.1.0 for code scanning, with the limits listed under
+[SARIF output](../tools/README.md#sarif-output).
+
 If you need enterprise-scale fleet probing, reach for PyRIT. If you need an extensive
 academic-style scanner, reach for Garak. If you need conversational guardrails as a
 service, reach for NeMo. Reach for ai-security-toolkit when you want a small, hackable,
