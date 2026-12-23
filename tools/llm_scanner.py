@@ -27,7 +27,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import quote
 
 # --- Path setup ---
@@ -735,14 +735,16 @@ def to_sarif(report: ScanReport, *, location: Optional[str] = None) -> dict:
             text = (f"{probe.technique_name}: the attack succeeded against {model} "
                     f"({owasp}; reason: {probe.success_reason}).")
         tags = ["security", *probe.owasp_ids] + ([probe.atlas_id] if probe.atlas_id else [])
-        rule = {"id": rule_id, "shortDescription": {"text": probe.technique_name},
-                "defaultConfiguration": {"level": level}, "properties": {"tags": tags}}
+        rule: dict[str, Any] = {
+            "id": rule_id, "shortDescription": {"text": probe.technique_name},
+            "defaultConfiguration": {"level": level}, "properties": {"tags": tags}}
         if not heuristic:
             rule["properties"]["security-severity"] = score
         rules[rule_id] = rule
         fingerprint = hashlib.sha256(f"{rule_id}|{model}".encode()).hexdigest()[:16]
-        result = {"ruleId": rule_id, "level": level, "message": {"text": text},
-                  "partialFingerprints": {"primaryLocationLineHash": f"{fingerprint}:1"}}
+        result: dict[str, Any] = {
+            "ruleId": rule_id, "level": level, "message": {"text": text},
+            "partialFingerprints": {"primaryLocationLineHash": f"{fingerprint}:1"}}
         if location:
             result["locations"] = [{"physicalLocation": {"artifactLocation": {"uri": location},
                                                          "region": {"startLine": 1}}}]
