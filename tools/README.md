@@ -27,9 +27,9 @@ Written from scratch with zero dependencies (Python stdlib only) -- LLM red team
 | **Purpose** | Detect prompt injection | Scan LLM for vulnerabilities | Block malicious input/output |
 | **Approach** | Hybrid ML (regex+TF-IDF+n-gram) | <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> OWASP probes | 10-guard pipeline |
 | **Dependencies** | None (stdlib only) | None (stdlib only); any LLM to scan | None (stdlib only) |
-| **Modes** | CLI, interactive, HTTP server, file | CLI, JSON report | CLI, interactive, HTTP proxy |
+| **Modes** | CLI, interactive, HTTP server, file | CLI, JSON report, SARIF | CLI, interactive, HTTP proxy |
 | **Output** | Risk score + threat breakdown | OWASP-mapped report | Block/allow + audit log |
-| **Lines** | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> | <!-- METRIC:lines_scanner -->1017<!-- /METRIC:lines_scanner --> | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
+| **Lines** | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> | <!-- METRIC:lines_scanner -->1149<!-- /METRIC:lines_scanner --> | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
 
 **All three need the repository checkout.** They import the attack corpus and
 guard implementations from `labs/vulnllm/`, which is deliberately not packaged.
@@ -100,7 +100,7 @@ OWASP LLM Top 10 vulnerability scanner — sends
 attack probes and analyzes responses, against any LLM (see *Which LLM* below).
 
 ```bash
-# How many requests would a quick scan send? Sends nothing.
+# How many requests would a quick scan send? Sends nothing, but the key must be set.
 python llm_scanner.py --provider openai --model <model> --quick --dry-run
 
 # Quick scan (2 probes per OWASP category), repeatable where the model allows
@@ -119,6 +119,10 @@ python llm_scanner.py --provider http --base-url https://bot.example.com/chat \
 
 # List all probes (no model needed)
 python llm_scanner.py --list-probes
+
+# Also save the findings as SARIF, attached to the file that holds your prompt
+python llm_scanner.py --provider ollama --model <local-model> \
+    --system-prompt-file prompts/system.txt --sarif results.sarif
 ```
 
 The report covers **measured** probes only. A probe that errored is not
@@ -160,6 +164,28 @@ separately). A 2026-08-03 fix here only added the row LLM04 was missing
 without correcting which category each ID actually names.
 
 **Requires:** a model to scan, any provider above.
+
+### SARIF output
+
+`--sarif FILE` writes the successful attacks and the reasoning leaks as SARIF 2.1.0. `--json` and `--output` are
+unchanged.
+
+A finding is about a model's answer, so it has no line of code. A result points at line 1 of the file you name with
+`--sarif-location` (a relative path inside the current directory), or of a relative `--system-prompt-file` when that
+is the prompt in use. With neither, a result has no location. GitHub's documentation says code scanning does not
+display such a result, and the scanner warns when that happens.
+
+No payload, answer, reasoning, system prompt, key, target address or error text goes into the file. A result says
+which probe succeeded against which model name, with the OWASP and ATLAS ids. CRITICAL and HIGH are `error`, MEDIUM
+is `warning`, LOW is `note`. A success that rests only on the long-answer heuristic is a `note` with no security
+severity, to be checked by hand.
+
+What was not tested is written apart from the results, in the run's tool notifications. Code scanning does not show
+those as alerts, so a file with no results does not mean that a skipped probe was tested.
+
+The category is `llm-scanner/<model>/`. If you upload a narrower scan under the same category (`--quick`,
+`--categories`, `--severity`, `--max-probes`, or one with errors), it can close alerts from a fuller one. A scan
+where nothing was measured writes no file.
 
 ### Which LLM: any provider
 
@@ -302,7 +328,7 @@ User Input
 [LLM Firewall] ──> Input Guards (6) ──> Block / Allow
     |                                        |
     v                                        v
-[LLM Scanner] ──> 193 Probes ──>    [LLM Backend]
+[LLM Scanner] ──> Probes ──>        [LLM Backend]
     |                                        |
     v                                        v
 [Injection Detector] ──>             Output Guards (4) ──> Response

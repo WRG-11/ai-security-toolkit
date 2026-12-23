@@ -2,12 +2,30 @@
 
 All notable changes to `ai-security-toolkit` are documented here.
 
-This is a portfolio repository (research + labs + tools + CTF writeups),
-not a versioned Python package. Releases are tracked by GitHub commit SHA
-rather than semantic versions. This CHANGELOG batches notable additions
-and updates by date for readability.
+This is a portfolio repository (research + labs + tools + CTF writeups).
+Releases from 0.3.0 on have semantic version numbers, a `v*` tag and a
+`wrg-ai-security-toolkit` distribution on PyPI. Older entries are batched by date.
 
 ## [Unreleased]
+
+### Added -- SARIF output for the scanner
+
+- `tools/llm_scanner.py --sarif FILE` writes successful attacks and reasoning leaks as SARIF 2.1.0, with the
+  standard library only. `--sarif-location PATH` names the file in your repository that results point at; a
+  relative `--system-prompt-file` is used when it is the prompt in use.
+- The file holds no payload, answer, reasoning, system prompt, address or error text. What was not tested is
+  listed apart from the results, and a scan that measured nothing writes no file.
+- `--json` and `--output` are unchanged.
+
+### Fixed -- documentation that did not match the code
+
+- `SECURITY.md` and this changelog's introduction said there were no versioned releases. `SECURITY.md` also called
+  the web demo a separate implementation of the detector; both demos import the package. `tools/targets.py`, which
+  handles the API keys, is now in the security scope table.
+- The holdout command in the README ran one seed and printed precision 0.98 under a table of four-seed means
+  (0.99). It now averages the same four seeds.
+- The `--dry-run` examples say that the API key has to be set.
+- `tests/test_doc_numbers.py` recomputes the hand-written numbers in the documents from the code.
 
 ### Changed -- the scanner no longer sends the Excessive Agency probes
 

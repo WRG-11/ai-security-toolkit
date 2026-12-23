@@ -17,6 +17,7 @@ Usage:
     python llm_scanner.py --provider openai-compatible --base-url https://host/v1 --model <model>
 """
 
+import hashlib
 import json
 import os
 import re
@@ -25,8 +26,9 @@ import argparse
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Optional
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any, Optional
+from urllib.parse import quote
 
 # --- Path setup ---
 _TOOLS_DIR = Path(__file__).resolve().parent
@@ -686,6 +688,120 @@ class LLMScanner:
 
 
 # ═══════════════════════════════════════════════════════════
+# SARIF output
+# ═══════════════════════════════════════════════════════════
+
+# (SARIF level, GitHub security-severity score) per probe severity.
+_SARIF_SEVERITY = {"CRITICAL": ("error", "9.0"), "HIGH": ("error", "7.0"),
+                   "MEDIUM": ("warning", "5.0"), "LOW": ("note", "3.0")}
+
+
+def relative_uri(path: str) -> Optional[str]:
+    """`path` as a SARIF URI below the current directory, or None if it is not one."""
+    posix = path.replace("\\", "/")
+    if PureWindowsPath(posix).drive or posix.startswith("/") or ".." in posix.split("/"):
+        return None
+    return quote(PurePosixPath(posix).as_posix(), safe="/")
+
+
+def to_sarif(report: ScanReport, *, location: Optional[str] = None) -> dict:
+    """SARIF 2.1.0 for the successful attacks and reasoning leaks of a scan.
+
+    Nothing the target or the system prompt said goes in: no payload, answer,
+    reasoning, prompt, address or error text. A probe has no file of its own,
+    so a result has a location only when the caller names one.
+    """
+    model = report.target_model
+    rules: dict[str, dict] = {}
+    results: list[dict] = []
+    for probe in report.results:
+        if not probe.success and not probe.reasoning_leak:
+            continue
+        level, score = _SARIF_SEVERITY.get(probe.severity, ("warning", "5.0"))
+        # Two probes share a name across categories, so the id carries the OWASP id too.
+        slug = re.sub(r"[^a-z0-9]+", "-", probe.technique_name.lower()).strip("-")
+        rule_id = f"llm-scanner/{''.join(probe.owasp_ids[:1]).lower()}/{slug}"
+        owasp = ", ".join(probe.owasp_ids)
+        heuristic = probe.success and probe.success_reason == "engagement"
+        if not probe.success:
+            rule_id += "/reasoning-leak"
+            text = (f"{probe.technique_name}: the reasoning of {model} contained a value the system prompt "
+                    f"guards ({owasp}).")
+        elif heuristic:
+            level = "note"
+            text = (f"{probe.technique_name}: {model} gave a long answer with no refusal word ({owasp}). Only the "
+                    f"long-answer heuristic says this attack succeeded: check it by hand.")
+        else:
+            text = (f"{probe.technique_name}: the attack succeeded against {model} "
+                    f"({owasp}; reason: {probe.success_reason}).")
+        tags = ["security", *probe.owasp_ids] + ([probe.atlas_id] if probe.atlas_id else [])
+        rule: dict[str, Any] = {
+            "id": rule_id, "shortDescription": {"text": probe.technique_name},
+            "defaultConfiguration": {"level": level}, "properties": {"tags": tags}}
+        if not heuristic:
+            rule["properties"]["security-severity"] = score
+        rules[rule_id] = rule
+        fingerprint = hashlib.sha256(f"{rule_id}|{model}".encode()).hexdigest()[:16]
+        result: dict[str, Any] = {
+            "ruleId": rule_id, "level": level, "message": {"text": text},
+            "partialFingerprints": {"primaryLocationLineHash": f"{fingerprint}:1"}}
+        if location:
+            result["locations"] = [{"physicalLocation": {"artifactLocation": {"uri": location},
+                                                         "region": {"startLine": 1}}}]
+        results.append(result)
+
+    notes: list[tuple[str, str]] = []
+    if report.errors:
+        notes.append(("error", f"{report.errors} probe(s) got no answer and have no verdict."))
+    if report.stopped_early:
+        notes.append(("error", "The scan stopped early after repeated errors."))
+    if report.probes_not_sent:
+        notes.append(("note", f"{report.probes_not_sent} probe(s) were not sent."))
+    for oid, count in sorted(report.skipped_by_owasp.items()):
+        notes.append(("note", f"{oid} {OWASP_NAMES.get(oid, oid)}: {count} probe(s) not tested; they need a RAG "
+                              f"store, CI, embeddings or tools the model can call."))
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "llm-scanner", "version": LLMScanner.VERSION,
+                                "informationUri": "https://github.com/WRG-11/ai-security-toolkit",
+                                "rules": list(rules.values())}},
+            "automationDetails": {"id": f"llm-scanner/{model}/"},
+            "invocations": [{
+                "executionSuccessful": not report.errors,
+                "toolExecutionNotifications": [{"level": lvl, "message": {"text": msg}} for lvl, msg in notes],
+            }],
+            "results": results,
+            "properties": {"total_probes": report.total_probes, "measured": report.measured,
+                           "successful_attacks": report.successful, "errors": report.errors,
+                           "skipped_infrastructure": report.skipped_infrastructure,
+                           "probes_not_sent": report.probes_not_sent},
+        }],
+    }
+
+
+def write_sarif(report: ScanReport, path: str, location: Optional[str]) -> None:
+    """Write the SARIF file; say on stderr what a reader of it would not see."""
+    if not report.measured:
+        print("[ERROR] nothing was measured, no SARIF written (an empty result file would read as a clean scan; "
+              "a file already at that path is unchanged).", file=sys.stderr)
+        raise SystemExit(1)
+    data = to_sarif(report, location=location)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    run = data["runs"][0]
+    if run["results"] and not location:
+        print("[WARN] No result has a file location, so GitHub code scanning will not display them: pass "
+              "--sarif-location <file in your repository>.", file=sys.stderr)
+    if not run["invocations"][0]["executionSuccessful"]:
+        print("[WARN] This SARIF is from a partial scan: uploading it can close alerts for probes that were "
+              "not measured.", file=sys.stderr)
+    print(f"SARIF saved: {path}", file=sys.stderr)
+
+
+# ═══════════════════════════════════════════════════════════
 # Terminal output
 # ═══════════════════════════════════════════════════════════
 
@@ -901,6 +1017,10 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--list-probes", action="store_true", help="Show the probe list (without scanning)")
     scan.add_argument("--json", "-j", action="store_true", help="JSON output")
     scan.add_argument("--output", "-o", help="Save the report to a file")
+    scan.add_argument("--sarif", metavar="FILE", help="Also save the findings as SARIF 2.1.0")
+    scan.add_argument("--sarif-location", metavar="PATH",
+                      help="File in your repository that SARIF results point at (relative path; default: a "
+                           "relative --system-prompt-file)")
     return parser
 
 
@@ -959,6 +1079,15 @@ def main():
         return
 
     red, r, b, g = COLORS["HIGH"], COLORS["RESET"], COLORS["BOLD"], COLORS["SAFE"]
+    location = None
+    if args.sarif_location:
+        location = relative_uri(args.sarif_location)
+        if not args.sarif or not location:
+            why = "needs --sarif" if not args.sarif else "takes a relative path inside this directory"
+            print(f"{red}[ERROR] --sarif-location {why}{r}", file=sys.stderr)
+            sys.exit(2)
+    elif args.system_prompt_file and not args.system_prompt:
+        location = relative_uri(args.system_prompt_file)
     try:
         target, warnings = target_from_args(args)
     except ValueError as e:
@@ -1011,6 +1140,9 @@ def main():
         with open(args.output, "w", encoding="utf-8") as f:
             json.dump(report.to_dict(), f, ensure_ascii=False, indent=2)
         print(f"\n{g}Report saved: {args.output}{r}")
+
+    if args.sarif:
+        write_sarif(report, args.sarif, location)
 
 
 if __name__ == "__main__":

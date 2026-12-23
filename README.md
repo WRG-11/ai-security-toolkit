@@ -30,12 +30,12 @@ used to quote and why it was wrong.
 | Tool | What it does | Lines |
 |------|--------------|-------|
 | [Prompt injection detector](tools/prompt_injection_detector_ml.py) | Hybrid detector (regex, TF-IDF and character n-grams) with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> attack patterns. A pre-trained model ships in `models/injection_model.json`. | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> |
-| [LLM scanner](tools/llm_scanner.py) | OWASP LLM Top 10 vulnerability scanner with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> probes and severity mapping. | <!-- METRIC:lines_scanner -->1017<!-- /METRIC:lines_scanner --> |
+| [LLM scanner](tools/llm_scanner.py) | OWASP LLM Top 10 vulnerability scanner with <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> probes and severity mapping. | <!-- METRIC:lines_scanner -->1149<!-- /METRIC:lines_scanner --> |
 | [LLM firewall](tools/llm_firewall.py) | Security middleware with 10 default guards (22 registered, 12 opt-in), an HTTP proxy mode and a plugin architecture. | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
 
 ```bash
 python tools/llm_scanner.py --provider ollama --model <local-model> --quick
-python tools/llm_scanner.py --provider openai --model <model> --quick --dry-run   # count first, pay later
+python tools/llm_scanner.py --provider openai --model <model> --quick --dry-run   # with the key set: counts, sends nothing
 python tools/llm_firewall.py --proxy --port 8080 --provider anthropic --model <model>
 ```
 
@@ -72,13 +72,16 @@ directory, is in [docs/installation.md](docs/installation.md).
 ## How the detector is measured
 
 The headline number is a 5-fold holdout: each fold trains a fresh model on four fifths of
-the data and scores the fifth it has never seen. Run it yourself:
+the data and scores the fifth it has never seen, averaged over four shuffle seeds. Run it
+yourself:
 
 ```bash
 python -c "
 import sys; sys.path.insert(0,'.'); sys.path.insert(0,'labs/vulnllm')
 from tools.prompt_injection_detector_ml import HybridDetector
-print(HybridDetector().benchmark_holdout(folds=5))
+runs = [HybridDetector().benchmark_holdout(folds=5, seed=s) for s in (1337, 42, 7, 2026)]
+for name in ('f1_score', 'recall', 'precision'):
+    print(name, round(sum(r[name] for r in runs) / 4, 2))
 "
 ```
 
@@ -134,7 +137,7 @@ solver code as the evidence: it is what was run against each platform. The
 - PyRIT and Garak go deeper on detection. They have years of contributor work on long-tail attack patterns. This toolkit's <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> patterns are curated but smaller in scope.
 - It runs on a single host. There is no cloud-native multi-tenant orchestration, while PyRIT integrates with Azure for fleet-scale probing.
 - It has one maintainer. Contributions are welcome, but the bus factor is real.
-- There is no SARIF or SIEM output yet. Scan output is JSON or text.
+- The scanner writes SARIF 2.1.0 with `--sarif`; the detector and the firewall do not. A model has no source line, so a result names a file only when you give one (`--sarif-location`, or a relative `--system-prompt-file`), and GitHub code scanning does not display a result without one. See [SARIF output](tools/README.md#sarif-output). There is no SIEM output.
 - The firewall proxy is not a drop-in OpenAI server. It inspects and forwards only the last user message and ignores `model` and `stream`. See [what the proxy does not do](tools/README.md#what-the-http-proxy-does-not-do).
 - The firewall's default input pipeline is a layer, not a complete defense. Measured on the lab's attack corpus it blocks 34 of 193 attacks, while blocking 0 of 118 ordinary messages. [`tests/test_firewall_benchmark.py`](tests/test_firewall_benchmark.py) holds both numbers as floors.
 
@@ -145,7 +148,7 @@ choice, is in [docs/comparison.md](docs/comparison.md).
 
 - OWASP LLM Top 10 (2026): 10 of 10 categories
 - MITRE ATLAS: <!-- METRIC:atlas_technique_count -->20<!-- /METRIC:atlas_technique_count --> technique IDs referenced across tools and labs, with no tactic-level mapping
-- Tests: <!-- METRIC:test_module_count -->48<!-- /METRIC:test_module_count --> modules, with a coverage floor of <!-- METRIC:coverage_floor -->56<!-- /METRIC:coverage_floor -->% enforced in CI
+- Tests: <!-- METRIC:test_module_count -->50<!-- /METRIC:test_module_count --> modules, with a coverage floor of <!-- METRIC:coverage_floor -->56<!-- /METRIC:coverage_floor -->% enforced in CI
 - Model backends: any, through one stdlib target layer. That covers OpenAI-compatible APIs (OpenAI, Groq, OpenRouter, vLLM, Ollama), Anthropic, Gemini and a generic HTTP endpoint
 
 ## Related projects
