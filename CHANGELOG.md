@@ -2,10 +2,9 @@
 
 All notable changes to `ai-security-toolkit` are documented here.
 
-This is a portfolio repository (research + labs + tools + CTF writeups),
-not a versioned Python package. Releases are tracked by GitHub commit SHA
-rather than semantic versions. This CHANGELOG batches notable additions
-and updates by date for readability.
+This is a portfolio repository (research + labs + tools + CTF writeups).
+Releases from 0.3.0 on have semantic version numbers, a `v*` tag and a
+`wrg-ai-security-toolkit` distribution on PyPI. Older entries are batched by date.
 
 ## [Unreleased]
 

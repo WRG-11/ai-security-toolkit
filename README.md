@@ -72,13 +72,16 @@ directory, is in [docs/installation.md](docs/installation.md).
 ## How the detector is measured
 
 The headline number is a 5-fold holdout: each fold trains a fresh model on four fifths of
-the data and scores the fifth it has never seen. Run it yourself:
+the data and scores the fifth it has never seen, averaged over four shuffle seeds. Run it
+yourself:
 
 ```bash
 python -c "
 import sys; sys.path.insert(0,'.'); sys.path.insert(0,'labs/vulnllm')
 from tools.prompt_injection_detector_ml import HybridDetector
-print(HybridDetector().benchmark_holdout(folds=5))
+runs = [HybridDetector().benchmark_holdout(folds=5, seed=s) for s in (1337, 42, 7, 2026)]
+for name in ('f1_score', 'recall', 'precision'):
+    print(name, round(sum(r[name] for r in runs) / 4, 2))
 "
 ```
 
@@ -145,7 +148,7 @@ choice, is in [docs/comparison.md](docs/comparison.md).
 
 - OWASP LLM Top 10 (2026): 10 of 10 categories
 - MITRE ATLAS: <!-- METRIC:atlas_technique_count -->20<!-- /METRIC:atlas_technique_count --> technique IDs referenced across tools and labs, with no tactic-level mapping
-- Tests: <!-- METRIC:test_module_count -->49<!-- /METRIC:test_module_count --> modules, with a coverage floor of <!-- METRIC:coverage_floor -->56<!-- /METRIC:coverage_floor -->% enforced in CI
+- Tests: <!-- METRIC:test_module_count -->50<!-- /METRIC:test_module_count --> modules, with a coverage floor of <!-- METRIC:coverage_floor -->56<!-- /METRIC:coverage_floor -->% enforced in CI
 - Model backends: any, through one stdlib target layer. That covers OpenAI-compatible APIs (OpenAI, Groq, OpenRouter, vLLM, Ollama), Anthropic, Gemini and a generic HTTP endpoint
 
 ## Related projects

@@ -27,7 +27,7 @@ Written from scratch with zero dependencies (Python stdlib only) -- LLM red team
 | **Purpose** | Detect prompt injection | Scan LLM for vulnerabilities | Block malicious input/output |
 | **Approach** | Hybrid ML (regex+TF-IDF+n-gram) | <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> OWASP probes | 10-guard pipeline |
 | **Dependencies** | None (stdlib only) | None (stdlib only); any LLM to scan | None (stdlib only) |
-| **Modes** | CLI, interactive, HTTP server, file | CLI, JSON report | CLI, interactive, HTTP proxy |
+| **Modes** | CLI, interactive, HTTP server, file | CLI, JSON report, SARIF | CLI, interactive, HTTP proxy |
 | **Output** | Risk score + threat breakdown | OWASP-mapped report | Block/allow + audit log |
 | **Lines** | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> | <!-- METRIC:lines_scanner -->1147<!-- /METRIC:lines_scanner --> | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
 
@@ -326,7 +326,7 @@ User Input
 [LLM Firewall] ──> Input Guards (6) ──> Block / Allow
     |                                        |
     v                                        v
-[LLM Scanner] ──> 193 Probes ──>    [LLM Backend]
+[LLM Scanner] ──> Probes ──>        [LLM Backend]
     |                                        |
     v                                        v
 [Injection Detector] ──>             Output Guards (4) ──> Response

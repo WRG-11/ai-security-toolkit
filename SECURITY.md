@@ -7,7 +7,8 @@
 | Latest commit on `main` | Yes |
 | Older commits / forks | No |
 
-There are no tagged releases yet, so `main` is the only supported ref.
+Releases are tagged (`v*`) and published to PyPI as `wrg-ai-security-toolkit`. A fix lands on
+`main` first and reaches the package with the next release.
 
 ## Reporting a Vulnerability
 
@@ -46,7 +47,8 @@ In scope — everything this repository publishes and someone else can run:
 | `tools/llm_scanner.py` | Sends attacker-shaped traffic to a target the user names |
 | `tools/prompt_injection_detector_ml.py`, `tools/prompt_injection_detector.py` | The detection engine; a bypass is a finding |
 | `tools/models/injection_model.json` | Ships as package data and is loaded at startup |
-| `huggingface-space/` | The Gradio demo — a web UI that renders attacker-chosen input, wherever it is run |
+| `tools/targets.py` | Reads the API keys and sends them to the endpoint the user names |
+| `huggingface-space/` | The web demos, the deployed static page (`index.html`) and the local Gradio app (`app.py`): both render attacker-chosen input |
 | `labs/` | Deliberately vulnerable teaching code — see the qualification below |
 | `ctf-writeups/` | Solver scripts that talk to third-party endpoints |
 | `scripts/`, `.github/workflows/` | Repository tooling, including anything that runs on untrusted PR content |
@@ -60,9 +62,8 @@ run on untrusted pull requests, were both outside the stated scope.
 scope: a payload shaped to slip past the firewall or the detector, an input
 that makes the scanner report a clean result without having actually probed,
 or a way to make a tool exit 0 when it should not. So is a divergence between
-the CLI detector and the Gradio demo — the two are separate implementations of
-the same idea, and someone may reasonably try the demo and then install the
-tool expecting the same answer.
+the CLI detector and either web demo: both import this package, and someone may
+reasonably try a demo and then install the tool expecting the same answer.
 
 **`labs/` is intentionally vulnerable, and that is not the finding.** The
 challenges exist to be exploited; solving one is the point, not a report. What
