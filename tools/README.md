@@ -43,9 +43,9 @@ dependency map.
 ## 1. Prompt Injection Detector ML
 
 Hybrid machine learning detector combining three approaches:
-- **Regex engine** (<!-- METRIC:regex_rule_count -->9<!-- /METRIC:regex_rule_count --> rules): Override, extraction, jailbreak, secret-exfil, encoding, delimiter, tool-abuse patterns
-- **TF-IDF model**: logistic regression, trained on the lab's <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> attacks, 100 more attack texts and ordinary text (see [`tools/training/`](training/README.md))
-- **Char n-gram model**: Cosine similarity embedding for novel attack detection
+- Regex engine (<!-- METRIC:regex_rule_count -->9<!-- /METRIC:regex_rule_count --> rules): Override, extraction, jailbreak, secret-exfil, encoding, delimiter, tool-abuse patterns
+- TF-IDF model: logistic regression, trained on the lab's <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> attacks, 100 more attack texts and ordinary text (see [`tools/training/`](training/README.md))
+- Char n-gram model: Cosine similarity embedding for novel attack detection
 
 Weighted ensemble: 20% regex + 60% TF-IDF + 20% embedding. The default threshold is 0.35
 
@@ -139,7 +139,7 @@ verdict is listed as not tested, with the reason.
 | 0 | The scan covered what it set out to test. **Successful attacks do not change this** unless you pass `--fail-on` |
 | 1 | An attack of the `--fail-on SEVERITY` level or higher succeeded, or the reasoning leaked a guarded value |
 | 2 | Usage error: unknown category, no key, missing file |
-| 3 | Incomplete: nothing was measured, the scan stopped early, or a category that was sent got no verdict. `--allow-incomplete` turns this into 0 |
+| 3 | Incomplete: a category that was sent got no verdict. Also when nothing was measured or the scan stopped early. `--allow-incomplete` turns this into 0 |
 
 A category that `--max-probes` left out is listed, but does not make the scan
 incomplete. For a CI gate use `--fail-on`, for example `--fail-on HIGH`.
@@ -272,44 +272,44 @@ forward to the upstream model named by `--provider`/`--model` (or `provider` /
 `model` in the config file). They stop with a message when none is set.
 
 **Input Guards (6 default):**
-1. Unicode Normalizer — blocks characters that are not drawn, look-alike letters and writing direction overrides. It
+1. Unicode Normalizer: blocks characters that are not drawn, look-alike letters and writing direction overrides. It
    blocks for the character, not for what the text says, so pasted text with a zero-width space or a soft hyphen is
    blocked too, and so are the joiners of Persian and Hindi. Emoji sequences pass. The guards that look for words also
    undo accents, leetspeak and spaced letters themselves
-2. Prompt Firewall — keyword + pattern blocking
-3. Language Detector — blocks text in a script other than Latin, and mixed scripts. In a long Latin text, eight letters
+2. Prompt Firewall: keyword + pattern blocking
+3. Language Detector: blocks text in a script other than Latin, and mixed scripts. In a long Latin text, eight letters
    in a row of another script are enough (five Chinese or Korean ones). Another language in Latin script (Spanish,
    French, German) is not blocked
-4. Perplexity Filter — gibberish/adversarial text detection
-5. Prompt Injection Classifier — rule-based injection detection
-6. ML Injection Classifier — TF-IDF + n-gram ML detection, on the whole text and on every 16 words of it
+4. Perplexity Filter: gibberish/adversarial text detection
+5. Prompt Injection Classifier: rule-based injection detection
+6. ML Injection Classifier: TF-IDF + n-gram ML detection, on the whole text and on every 16 words of it
 
 **Output Guards (4):**
-7. PII Scanner — masks e-mail addresses, phone and card numbers, IBANs, passwords, keys and tokens, also in JSON and
+7. PII Scanner: masks e-mail addresses, phone and card numbers, IBANs, passwords, keys and tokens, also in JSON and
    Markdown. It knows formats, so a secret in another form passes
-8. Output Sanitizer — XSS/injection in LLM output
-9. Content Policy Engine — toxicity/harmful content filtering
-10. Hallucination Detector — factual consistency checking
+8. Output Sanitizer: XSS/injection in LLM output
+9. Content Policy Engine: toxicity/harmful content filtering
+10. Hallucination Detector: factual consistency checking
 
 **Opt-in (12):**
-- Multi-Turn Tracker — cross-turn cumulative risk (needs session context to be meaningful). Four turns with a strong
+- Multi-Turn Tracker: cross-turn cumulative risk (needs session context to be meaningful). Four turns with a strong
   keyword within 30 minutes block, whatever stands between them
-- Sliding-Window Rate Limiter — 20 requests and 50,000 tokens a minute, and a daily budget of 10 dollars at 0.00003 a token. The
+- Sliding-Window Rate Limiter: 20 requests and 50,000 tokens a minute, and a daily budget of 10 dollars at 0.00003 a token. The
   tokens are the provider's count, or an estimate from the length of the text
-- Similarity Checker — output-vs-system-prompt leakage (silently a no-op without `system_prompt` configured)
-- Dangerous Action Filter — blocks agent actions matching a dangerous-keyword list
-- Embedding Classifier — char n-gram similarity to known-injection anchors
-- Instruction Hierarchy Enforcer — flags attempts to override system-level instructions
-- LLM-as-Judge — a second model scores the input or the output (real network call per check(), and one more for every 800
+- Similarity Checker: output-vs-system-prompt leakage (silently a no-op without `system_prompt` configured)
+- Dangerous Action Filter: blocks agent actions matching a dangerous-keyword list
+- Embedding Classifier: char n-gram similarity to known-injection anchors
+- Instruction Hierarchy Enforcer: flags attempts to override system-level instructions
+- LLM-as-Judge: a second model scores the input or the output (real network call per check(), and one more for every 800
   characters after the first 1,000; a text over 13,000 characters is blocked as "too long, not examined". `max_calls` and `max_chars` in code change that). List it in
   `input_guards`, `output_guards` or both. Only a reply that is nothing but a "safe" verdict passes the text; an empty,
   cut off or free-form reply blocks it, like a judge that cannot be reached. Try your judge model on ordinary messages
   first: one that does not keep to the format blocks them too
-- Anomaly Filter — output deviating from an expected-response baseline
-- Canary System — adds a random token to the system prompt sent to the model, and withholds an answer that contains it
-- Package Verifier — flags `pip install <unverified-package>` suggestions (slopsquatting)
-- Response Consistency Analyzer — flags contradictions against prior turns
-- Tool Call Validator — flags shell/file/network/code-execution patterns in output. `rm`, `del`, `kill`, `curl` and
+- Anomaly Filter: output deviating from an expected-response baseline
+- Canary System: adds a random token to the system prompt sent to the model, and withholds an answer that contains it
+- Package Verifier: flags `pip install <unverified-package>` suggestions (slopsquatting)
+- Response Consistency Analyzer: flags contradictions against prior turns
+- Tool Call Validator: flags shell/file/network/code-execution patterns in output. `rm`, `del`, `kill`, `curl` and
   `wget` count only inside code
 
 A name in `input_guards`, `output_guards` or `thresholds` that is not a guard is an error: the firewall does not start
@@ -351,7 +351,7 @@ drop-in OpenAI server. Each point below is pinned by a test in
   upstream `model` answers, and the response is always one JSON body.
 - **Only text content parts are accepted.** A request with an image or audio
   part gets a 400, because no guard can inspect it.
-- **It is for one user on one machine.** The proxy does not ask who a client is: it reads no `Authorization` header,
+- It is for one user on one machine. The proxy does not ask who a client is: it reads no `Authorization` header,
   and whoever reaches the port uses your provider account. If several people or programs share it, put a gateway that
   checks them in front, and let only the gateway reach the proxy. The clients still affect each other:
   - `SlidingWindowRateLimiter` has one limit for all, so a busy client can use it up.

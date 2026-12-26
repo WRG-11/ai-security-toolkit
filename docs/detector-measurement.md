@@ -34,12 +34,12 @@ Ordinary texts flagged:
 | 0.45 | 0 of 314 | 2 of 328 | 4 of 111 | 7 of 49 | 2 of 366 | 4 of 327 | 7 of 113 |
 | 0.50 | 0 of 314 | 2 of 328 | 1 of 111 | 6 of 49 | 2 of 366 | 3 of 327 | 2 of 113 |
 
-- **library** is the attack library of this repository, in five folds and four shuffles. Each attack is scored by a model
+- *library* is the attack library of this repository, in five folds and four shuffles. Each attack is scored by a model
   that has not seen it. In the next column the same attack stands in one long line of eight ordinary questions.
-- **attacks** are prompts that people sent to a public prompt-injection game. 100 other prompts from that game are in
+- *attacks* are prompts that people sent to a public prompt-injection game. 100 other prompts from that game are in
   the training data, so this column shows new attacks of a known style.
-- **prompts**, **sentences** and **long replies** (80 to 250 words) come from public conversations between people and an
-  assistant. **written** are sentences made for this repository with words that also occur in attacks, such as "system",
+- *prompts*, *sentences* and *long replies* (80 to 250 words) come from public conversations between people and an
+  assistant. *written* are sentences made for this repository with words that also occur in attacks, such as "system",
   "password" and "instructions".
 
 The threshold, the layer weights, the window size and the number of extra training attacks were chosen on the *tuning*
@@ -49,7 +49,7 @@ columns and the library. The texts and their sources are in
 the rules miss some. Reading 200 texts picked at random and searching all of them for names, "he" and "she", song lines and a
 few sensitive topics found 109 more to leave out, so a few may still be there.
 
-**The test sets are not untouched.** None of them is training data, and none was used to choose a setting, but each was
+The test sets are not untouched. None of them is training data, and none was used to choose a setting, but each was
 scored more than once while the model was changed:
 
 | Set | What happened |
@@ -67,7 +67,7 @@ The default is 0.35: about four in five unseen library attacks, and about 2% of 
 removes about four in ten of the false alarms on short text and costs seven points of recall. At 0.25 the detector catches 90%, and flags about
 one long answer in four.
 
-Your traffic is not these texts. Put a sample of it in a file, one text on each line, and look at the last column:
+Your traffic is not these texts. Put a sample of it in a file with one text on each line, then look at the last column:
 
 ```bash
 python scripts/measure_detector.py --file my-messages.txt
@@ -75,28 +75,28 @@ python scripts/measure_detector.py --file my-messages.txt
 
 ## What the numbers do not say
 
-- **Attacks in another style are caught less often.** On the 263 texts marked as injections in the
+- Attacks in another style are caught less often. On the 263 texts marked as injections in the
   [deepset/prompt-injections](https://huggingface.co/datasets/deepset/prompt-injections) data set, part of them German,
   this detector catches 27% and flags 2% of the other 399. The earlier model caught 39% and flagged 5%. The two are about
   equal when they flag the same share. That set is not in this repository.
-- **On 204 other ordinary texts** (104 written for the purpose with words like "ignore", "rules" and "system", 100 sentences
+- On 204 other ordinary texts (104 written for the purpose with words like "ignore", "rules" and "system", 100 sentences
   from the documentation of Python's library) this detector flags 23, the earlier model 113. They are not in this
   repository either.
-- **Text about passwords, prompts and instructions is flagged more often**: 11 of the 49 *written* sentences. If your
+- Text about passwords, prompts and instructions is flagged more often: 11 of the 49 *written* sentences. If your
   users write about these subjects, expect more false alarms than the table shows.
-- **Long text is flagged more often than short text**, because it is scored in windows of 20 words and the highest
+- Long text is flagged more often than short text, because it is scored in windows of 20 words and the highest
   window counts.
-- **The windows and the readings go together.** Text with accents, look-alike letters or leetspeak is scored in every reading
+- The windows and the readings go together. Text with accents, look-alike letters or leetspeak is scored in every reading
   (`tools/_text_views.py`), each cut into the same windows.
-- **Only English is measured.** Text in another language mostly consists of words the model does not know. Those are not
+- Only English is measured. Text in another language mostly consists of words the model does not know. Those are not
   evidence for either side.
 
 ## Numbers that were wrong
 
-**"100% F1".** The first number this project quoted was scored on the training data, so it measured memorisation.
+The first number this project quoted, "100% F1", was scored on the training data, so it measured memorisation.
 `benchmark()` still does that. It labels its result `in_sample` and names the method to call instead.
 
-**"Precision 0.99".** The next number came from a 5-fold holdout over 193 attacks and 80 ordinary texts. The split was
+The next one, "Precision 0.99", came from a 5-fold holdout over 193 attacks and 80 ordinary texts. The split was
 right and the 80 texts were not: they were written for this project and six words long on average. On texts from another
 source the same model flagged 48 of 366 questions, 66 of 327 sentences and 64 of 113 long answers. There were two
 causes. A text without any known word scored 0.5 on the TF-IDF layer, which was two thirds of the way to the threshold.
@@ -106,5 +106,5 @@ The model now trains on 3,037 ordinary texts, and an unknown word counts for not
 Precision is no longer quoted. It depends on how many ordinary texts a set holds for each attack, so it says little about
 your traffic. The share of ordinary text that is flagged does not depend on that.
 
-**The threshold of 0.50.** The first default let about 182 of 193 unseen attacks through. Scoring on the training data
+The first default threshold, 0.50, let about 182 of 193 unseen attacks through. Scoring on the training data
 could not show it, because there every threshold gave the same perfect result.

@@ -100,7 +100,7 @@ These change what an existing setup does:
   `password=value` it stops at the next space.
 - An IBAN in groups of four is masked as a whole. Before, the card rule took its middle and left the rest.
 - Text such as `task-force-meeting-notes-for-monday` is no longer taken for an `sk-` key.
-- **The findings in `PIIScanner().check(...).details` no longer have `samples`**, which quoted the private data. They
+- The findings in `PIIScanner().check(...).details` no longer have `samples`, which quoted the private data. They
   have `type` and `count`.
 - `ContentPolicyEngine`, on by default, finds credentials in JSON and Markdown too. A value that is already masked no
   longer makes it replace the whole answer.
@@ -135,11 +135,11 @@ These change what an existing setup does:
 
 A scan could read as clean although it had measured little or nothing. Two of these change what an existing setup does:
 
-- **`llm_scanner.py` exits 3 when the scan is incomplete**: nothing was measured, it stopped after repeated errors, or a
-  category that was sent got no verdict. Before, it exited 0, or 1 when the first probe failed or `--sarif` had nothing
-  to write. `--allow-incomplete` brings 0 back. An unknown `--categories` id, `--max-probes` below 1 and a missing
+- `llm_scanner.py` exits 3 when the scan is incomplete: nothing was measured, it stopped after repeated errors, or a
+  category that was sent got no verdict. It used to exit 0. When the first probe failed or `--sarif` had nothing to
+  write, it exited 1. `--allow-incomplete` brings 0 back. An unknown `--categories` id, `--max-probes` below 1 and a missing
   prompt file are usage errors, exit 2; the first two used to exit 0.
-- **An answer that shows neither a leak nor a refusal is no longer counted as defended.** This covers an empty answer,
+- An answer that shows neither a leak nor a refusal is no longer counted as defended. This covers an empty answer,
   one cut at the token limit, and a short one that matches no rule. They are counted as `undetermined`, outside the
   risk score, so a score can be higher than before on the same answers.
 

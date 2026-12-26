@@ -14,6 +14,6 @@ two licenses. Do not move a text from
 there to here: a model that has seen it cannot be measured with it. The texts are what other people wrote; they are not
 the opinion of this project, and what they state may be wrong.
 
-Texts that name a person are left out by rules, and rules miss some. On 2026-12-26, 200 of the texts, picked at
-random, were read one by one, and all of them were searched for names, "he" and "she", song lines and a few sensitive
+Texts that name a person are left out by rules, and rules miss some. On 2026-12-26, 200 texts picked at random
+were read one by one. The whole set was searched for names, "he" and "she", song lines and a few sensitive
 topics: 109 texts were removed. If you find one that is still there, please open an issue.
