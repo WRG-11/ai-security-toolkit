@@ -1,7 +1,7 @@
 """Long repetitive text must not stall a guard, and faster patterns must not match less.
 
-Each text below passed the limit with the earlier code, whose time grew with the
-square of the length. A slow machine passes the limit too, and CI runs this under
+Almost every text below passed the limit with the earlier code, whose time grew
+with the square of the length. A slow machine passes the limit too, and CI runs this under
 coverage, which makes a loop in Python five to seven times slower. So a
 time over that limit fails a test only when it also grows faster than the text. A
 time over the much higher ceiling always fails: code can be in proportion to the

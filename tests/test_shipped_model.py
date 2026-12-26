@@ -147,6 +147,19 @@ class SavedArtefactIsPortableTest(unittest.TestCase):
         written = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         self.assertLess(abs(datetime.now(timezone.utc) - written), timedelta(minutes=5))
 
+    def test_a_model_of_an_earlier_version_is_refused_with_the_way_out(self):
+        import tempfile
+
+        data = json.loads(_MODEL_TOOLS.read_text(encoding="utf-8"))
+        for part in data.values():
+            if isinstance(part, dict):
+                part.pop("weights", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "--train"):
+                HybridDetector().load_model(str(path))
+
 
 if __name__ == "__main__":
     unittest.main()
