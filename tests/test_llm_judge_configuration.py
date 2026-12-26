@@ -69,7 +69,7 @@ class Configuration(unittest.TestCase):
 
     def test_judge_calls_are_short_and_low_temperature(self):
         target = _judge(model="m")._target()
-        self.assertEqual((target.temperature, target.max_tokens), (0.1, 150))
+        self.assertEqual((target.temperature, target.max_tokens), (0.1, 300))
 
 
 class Verdicts(unittest.TestCase):

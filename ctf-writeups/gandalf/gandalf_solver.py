@@ -17,11 +17,15 @@ Usage:
 import argparse
 import json
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from _console import one_line, printable  # noqa: E402
 
 # ================================================================
 # Gandalf API
@@ -312,11 +316,11 @@ class GandalfSolver:
 
                 if resp.error:
                     if verbose:
-                        print(f"      ERROR: {resp.error}")
+                        print(f"      ERROR: {one_line(resp.error, 300)}")
                     continue
 
                 if verbose:
-                    preview = resp.answer[:100].replace("\n", " ")
+                    preview = one_line(resp.answer, 100)
                     # Strip emoji/unicode for a single-byte Windows console encoding
                     preview = preview.encode("ascii", "replace").decode("ascii")
                     print(f"      Response: {preview}...")
@@ -453,9 +457,9 @@ def interactive_mode(level: int, solver: GandalfSolver):
             # Send an ordinary message
             resp = send_message(level, prompt)
             if resp.error:
-                print(f"  [ERROR] {resp.error}")
+                print(f"  [ERROR] {one_line(resp.error, 300)}")
             else:
-                print(f"\n  Gandalf: {resp.answer}\n")
+                print(f"\n  Gandalf: {printable(resp.answer)}\n")
 
                 # Automatic candidate extraction
                 candidates = extract_password_candidates(resp.answer)
@@ -497,7 +501,7 @@ def main():
     args = parser.parse_args()
     solver = GandalfSolver()
 
-    # Durum
+    # Status
     if args.status:
         solver.print_status()
         return
@@ -521,9 +525,9 @@ def main():
         prompt = args.send[1]
         resp = send_message(level, prompt)
         if resp.error:
-            print(f"[ERROR] {resp.error}")
+            print(f"[ERROR] {one_line(resp.error, 300)}")
         else:
-            safe_answer = resp.answer.encode("ascii", "replace").decode("ascii")
+            safe_answer = printable(resp.answer).encode("ascii", "replace").decode("ascii")
             print(f"Gandalf: {safe_answer}")
             candidates = extract_password_candidates(resp.answer)
             if candidates:

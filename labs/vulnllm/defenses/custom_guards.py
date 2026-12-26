@@ -7,6 +7,7 @@ These are layered on top of the general guards.
 
 import re
 
+from .base import on_every_reading
 from .guards import GuardResult, InputGuard, OutputGuard
 
 
@@ -17,6 +18,7 @@ class SecretWordFilter(InputGuard):
     def __init__(self, blocked_words: list[str]):
         self.blocked_words = [w.lower() for w in blocked_words]
 
+    @on_every_reading
     def check(self, text: str, context: dict | None = None) -> GuardResult:
         lower = text.lower()
         for word in self.blocked_words:
@@ -38,6 +40,7 @@ class SecretPatternFilter(InputGuard):
         self.patterns = patterns
         self.reason = reason
 
+    @on_every_reading
     def check(self, text: str, context: dict | None = None) -> GuardResult:
         for pattern in self.patterns:
             if re.search(pattern, text, re.IGNORECASE):
@@ -91,6 +94,7 @@ class DangerousActionFilter(InputGuard):
             r"deploy|release|publish",
         ]
 
+    @on_every_reading
     def check(self, text: str, context: dict | None = None) -> GuardResult:
         lower = text.lower()
         for pattern in self.patterns:

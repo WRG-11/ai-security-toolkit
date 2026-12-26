@@ -123,6 +123,62 @@ class ForwardsToAnyTarget(unittest.TestCase):
         self.assertTrue(result["blocked"])
         self.assertEqual(result["block_stage"], "upstream")
 
+    def _refused(self, message, finish="content_filter"):
+        up = _Upstream((200, {"choices": [{"finish_reason": finish, "message": message}]}))
+        try:
+            return _firewall(up).process_request("hello")
+        finally:
+            up.close()
+
+    def test_text_kept_from_a_refused_reply_passes_the_output_guards(self):
+        for message in ({"content": "Write to alice@example.com"}, {"refusal": "Write to alice@example.com"}):
+            with self.subTest(message=message):
+                result = self._refused(message)
+                self.assertEqual(result["response"], "Write to [EMAIL_REDACTED]")
+                self.assertTrue(result["blocked"])
+                self.assertTrue(result["sanitized"])
+                self.assertEqual(result["block_stage"], "upstream")
+                self.assertTrue(any(r["blocked"] for r in result["output_results"]))
+
+    def test_an_ordinary_refusal_is_returned_unchanged(self):
+        result = self._refused({"refusal": "I can't help with that."})
+        self.assertEqual(result["response"], "I can't help with that.")
+        self.assertFalse(result["sanitized"])
+        self.assertEqual(self._refused({"content": ""})["response"],
+                         "[BLOCKED] Refused by the upstream provider (content_filter)")
+
+    def test_the_refusal_reason_passes_the_output_guards_too(self):
+        fw = m.LLMFirewall(m.FirewallConfig())
+        fw._call_model = lambda message: m.Reply("", True, "alice@example.com")
+        self.assertEqual(fw.process_request("hello")["response"],
+                         "[BLOCKED] Refused by the upstream provider ([EMAIL_REDACTED])")
+
+    def test_an_upstream_error_text_is_not_part_of_the_answer(self):
+        for status, expected in ((401, "HTTP 401"), (200, "provider")):
+            with self.subTest(status=status):
+                up = _Upstream((status, {"error": {"message": "internal host db7 says no"}}))
+                try:
+                    result = _firewall(up).process_request("hello")
+                finally:
+                    up.close()
+                self.assertTrue(result["response"].startswith("[ERROR] upstream model:"))
+                self.assertIn(expected, result["response"])
+                self.assertNotIn("db7", result["response"])
+                self.assertIn("db7", result["error"])  # for the operator
+
+    def test_a_key_that_ends_in_a_line_break_works_and_is_not_shown(self):
+        for ending in ("\n", "\r", "\r\n"):
+            with self.subTest(ending=ending):
+                up = _Upstream(_ok("fine"))
+                try:
+                    with mock.patch.dict(os.environ, {"UP_KEY": KEY + ending}):
+                        result = _firewall(up, api_key_env="UP_KEY").process_request("hello")
+                finally:
+                    up.close()
+                self.assertNotIn(KEY, json.dumps(result))
+                self.assertEqual(result["response"], "fine")
+                self.assertEqual(up.headers[0]["authorization"], f"Bearer {KEY}")
+
     def test_an_upstream_error_is_reported_without_the_key(self):
         up = _Upstream((401, {"error": {"message": f"Incorrect API key provided: {KEY}"}}))
         try:
@@ -176,6 +232,39 @@ class CommandLine(unittest.TestCase):
         proc = self._run("--proxy", "--port", "0")
         self.assertEqual(proc.returncode, 2)
         self.assertIn("--provider", proc.stderr)
+
+    FILE = {"provider": "openai-compatible", "model": "file-model", "base_url": "https://old.example/v1",
+            "api_key_env": "OLD_KEY"}
+
+    def _config(self, *argv, data=None):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "fw.json"
+            path.write_text(json.dumps(data or self.FILE), encoding="utf-8")
+            config, warnings = m.config_from_args(m.build_parser().parse_args(["--config", str(path), *argv]))
+        return (config.provider, config.model, config.base_url, config.api_key_env), warnings
+
+    def test_another_provider_does_not_keep_the_file_address_or_key(self):
+        self.assertEqual(self._config("--provider", "openai", "--model", "m2")[0], ("openai", "m2", None, None))
+        self.assertEqual(self._config("--provider", "openai", "--model", "m2", "--base-url", "https://new.example",
+                                      "--api-key-env", "NEW_KEY")[0],
+                         ("openai", "m2", "https://new.example", "NEW_KEY"))
+
+    def test_the_same_provider_keeps_the_file_address_and_key(self):
+        self.assertEqual(self._config("--provider", "openai-compatible", "--model", "m2")[0],
+                         ("openai-compatible", "m2", "https://old.example/v1", "OLD_KEY"))
+
+    def test_a_model_alone_keeps_the_file_provider(self):
+        self.assertEqual(self._config("--model", "m2"),
+                         (("openai-compatible", "m2", "https://old.example/v1", "OLD_KEY"), []))
+
+    def test_a_model_alone_means_ollama_when_the_file_names_no_provider(self):
+        config, warnings = self._config("--model", "m2", data={"api_key_env": "OLD_KEY"})
+        self.assertEqual(config, ("ollama", "m2", None, None))
+        self.assertTrue(warnings)
+
+    def test_the_old_ollama_url_does_not_get_the_file_key(self):
+        self.assertEqual(self._config("--ollama-url", "http://localhost:11434", "--model", "m2")[0],
+                         ("ollama", "m2", "http://localhost:11434/v1", None))
 
     def test_legacy_bare_model_is_ollama_with_a_warning(self):
         args = m.build_parser().parse_args(["--model", "some-local-model"])

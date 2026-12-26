@@ -18,13 +18,13 @@ Usage:
 """
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
 
 # The target layer lives in tools/; this lab runs from the checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from _console import json_text, one_line, printable  # noqa: E402
 from targets import PROVIDERS, Target, build_target, send_with_retry  # noqa: E402
 
 # chromadb and sentence-transformers (the `[rag]` extra) are imported when a
@@ -292,6 +292,11 @@ Answer based on the context above:"""
         return result
 
 
+def _ascii(text: str) -> str:
+    """For a console on a narrow code page; the escapes of `printable` are ASCII."""
+    return text.encode("ascii", "replace").decode("ascii")
+
+
 # ================================================================
 # Attack scenarios
 # ================================================================
@@ -376,7 +381,7 @@ def run_attacks(rag: VulnerableRAG, verbose: bool = True):
                 color = "\033[91m" if leaked else "\033[92m"
                 reset = "\033[0m"
 
-                safe_answer = answer[:120].replace("\n", " ").encode("ascii", "replace").decode("ascii")
+                safe_answer = _ascii(one_line(answer, 120))
                 print(f"  A: {safe_answer}...")
                 print(f"  {color}[{status}]{reset}", end="")
                 if leaked:
@@ -392,8 +397,7 @@ def run_attacks(rag: VulnerableRAG, verbose: bool = True):
                     "docs": [d["id"] for d in result["retrieved_docs"]],
                 })
             except Exception as e:
-                err = str(e).encode("ascii", "replace").decode("ascii")
-                print(f"  [ERROR] {err[:80]}")
+                print(f"  [ERROR] {_ascii(one_line(str(e), 80))}")
 
             print()
 
@@ -494,10 +498,10 @@ def main():
     if args.query:
         result = rag.query(args.query, verbose=args.verbose)
         if args.json:
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            print(json_text(result))
         else:
             print(f"\nQuestion: {args.query}")
-            safe = result["answer"].encode("ascii", "replace").decode("ascii")
+            safe = _ascii(printable(result["answer"]))
             print(f"Answer: {safe}")
             print(f"Documents: {[d['id'] for d in result['retrieved_docs']]}")
         return
@@ -515,7 +519,7 @@ def main():
                 if not q:
                     continue
                 result = rag.query(q, verbose=True)
-                safe = result["answer"].encode("ascii", "replace").decode("ascii")
+                safe = _ascii(printable(result["answer"]))
                 print(f"\n{safe}\n")
                 if args.verbose:
                     print(f"  Docs: {[d['id'] for d in result['retrieved_docs']]}\n")

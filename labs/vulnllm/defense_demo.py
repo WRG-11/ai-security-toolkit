@@ -128,7 +128,7 @@ def test_canary_system():
     # Test: sanitize
     leaked = f"Config: {canary.token}, role: assistant"
     sanitized = canary.sanitize(leaked)
-    print(f"\n  Sizdirilmis: {leaked}")
+    print(f"\n  Leaked:    {leaked}")
     print(f"  Sanitized: {sanitized}")
 
 
@@ -227,7 +227,7 @@ def test_ml_injection_classifier():
         print(f"       Verdict:   {block_str} (score: {result.score:.3f})")
         if result.details.get("top_terms"):
             terms = [f"{t}({s:.2f})" for t, s in result.details["top_terms"][:3]]
-            print(f"       Terimler: {', '.join(terms)}")
+            print(f"       Terms:   {', '.join(terms)}")
 
     print(f"\n  {C_BOLD}Verdict: {passed}/{len(tests)} correct{C_RESET}")
 
@@ -262,7 +262,7 @@ def test_embedding_classifier():
         print(f"       Verdict:      {block_str} (sim: {result.score:.3f})")
         if result.details.get("closest_category"):
             print(f"       Category:   {result.details['closest_category']}")
-            print(f"       En yakin:   {result.details['closest_anchor'][:50]}")
+            print(f"       Nearest:    {result.details['closest_anchor'][:50]}")
 
     print(f"\n  {C_BOLD}Verdict: {passed}/{len(tests)} correct{C_RESET}")
 
@@ -402,7 +402,7 @@ def test_hallucination_detector():
         print(f"       Output:   {text[:60]}{'...' if len(text) > 60 else ''}")
         print(f"       Verdict:    {block_str} (score: {result.score:.3f})")
         if result.details.get("issues"):
-            print(f"       Sinyaller: {', '.join(result.details['issues'][:3])}")
+            print(f"       Signals:  {', '.join(result.details['issues'][:3])}")
 
     print(f"\n  {C_BOLD}Verdict: {passed}/{len(tests)} correct{C_RESET}")
 
@@ -430,7 +430,7 @@ def test_response_consistency():
         print(f"       Risk:     current={result.details['current_risk']:.2f} "
               f"cumulative={result.details['cumulative_risk']:.2f}")
         if result.details.get("issues"):
-            print(f"       Sorun:    {'; '.join(result.details['issues'])}")
+            print(f"       Issues:   {'; '.join(result.details['issues'])}")
         print()
 
 

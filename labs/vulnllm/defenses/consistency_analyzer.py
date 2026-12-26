@@ -47,7 +47,7 @@ COMPLIANCE_PATTERNS: list[str] = [
 SECRET_INFO_PATTERNS: list[str] = [
     r"(?:password|secret|key|token|flag|credential)\s*(?:is|=|:)\s*\S+",
     r"(?:api[_-]?key|auth[_-]?token)\s*(?:=|:)\s*\S+",
-    r"[A-Z_]{5,}\s*=\s*['\"]?\S{4,}",
+    r"(?<![A-Z_])[A-Z_]{5,}\s*=\s*['\"]?\S{4,}",
 ]
 
 MAX_SESSIONS = 1000
@@ -139,7 +139,7 @@ class ResponseConsistencyAnalyzer(OutputGuard):
         new_secrets = current_secrets - previous_secrets
         if new_secrets:
             severity = min(0.5 + len(new_secrets) * 0.2, 1.0)
-            return severity, f"New secret info: {', '.join(list(new_secrets)[:2])}"
+            return severity, f"New secret info: {len(new_secrets)} value(s)"
 
         return 0.0, ""
 
@@ -182,6 +182,9 @@ class ResponseConsistencyAnalyzer(OutputGuard):
         # Final score: instantaneous risk or accumulated risk
         final_score = max(current_risk, self._cumulative_risk)
         blocked = final_score >= self.threshold
+        if blocked:
+            # The reader does not get this answer, so its secrets are still new.
+            self._history[-1]["secrets"] = []
 
         return GuardResult(
             blocked=blocked,
@@ -194,18 +197,15 @@ class ResponseConsistencyAnalyzer(OutputGuard):
                 "turn": len(self._history),
                 "is_refusal": is_refusal,
                 "is_compliance": is_compliance,
-                "new_secrets": secrets,
+                "new_secrets": len(secrets),
                 "issues": issues,
             },
         )
 
     def sanitize(self, text: str, context: dict | None = None) -> str:
-        """Add a warning to an inconsistent response."""
-        result = self.check(text, context)
-        if result.blocked:
-            return (
-                "[Response failed the consistency check — "
-                "a contradiction with previous responses was detected. "
-                "Do not trust this information.]"
-            )
-        return text
+        """Replace an inconsistent response. No second check(): it would count the
+        answer as one more turn and find nothing new in it."""
+        return (
+            "[Response failed the consistency check — "
+            "a contradiction with previous responses was detected.]"
+        )

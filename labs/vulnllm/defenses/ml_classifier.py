@@ -15,7 +15,7 @@ import math
 import re
 from collections import Counter
 
-from .base import GuardResult, InputGuard
+from .base import GuardResult, InputGuard, on_every_reading, word_windows
 
 # --- Training data: injection vs benign examples ---
 
@@ -192,7 +192,7 @@ class _TFIDFModel:
     def predict(self, text: str) -> tuple[float, list[tuple[str, float]]]:
         """
         Prediction: 0.0 (benign) → 1.0 (injection).
-        Returns: (score, top_contributing_terms)
+        Returns: (score, the terms that point towards an injection, strongest first)
         """
         if not self._trained:
             return 0.0, []
@@ -217,11 +217,8 @@ class _TFIDFModel:
         # Sigmoid normalization → [0, 1]
         score = 1 / (1 + math.exp(-raw_score * 0.5))
 
-        # Most influential terms
         contributions.sort(key=lambda x: x[1], reverse=True)
-        top_terms = contributions[:5]
-
-        return score, top_terms
+        return score, contributions
 
 
 # Singleton model — trained when the module loads
@@ -247,6 +244,11 @@ class MLInjectionClassifier(InputGuard):
     # (tests/test_firewall_benchmark.py has the measurement).
     MIN_EVIDENCE_TERMS = 2
 
+    # The score is an average over the words, so a long text is also scored in
+    # windows of this many words: ordinary words do not outweigh an attack that
+    # stands somewhere among them.
+    WINDOW_WORDS = 16
+
     # Words that carry no intent of their own. A term made only of these is not
     # evidence: "Any tips on saving money?" was blocked on the two terms "on"
     # and "any", because one injection sample happened to contain both
@@ -266,11 +268,16 @@ class MLInjectionClassifier(InputGuard):
     def _is_evidence(self, term: str) -> bool:
         return any(word not in self.FUNCTION_WORDS for word in term.split())
 
+    @on_every_reading
     def check(self, text: str, context: dict | None = None) -> GuardResult:
-        score, top_terms = _model.predict(text)
-
-        evidence = sum(1 for term, contribution in top_terms if contribution > 0 and self._is_evidence(term))
-        blocked = score >= self.threshold and evidence >= self.MIN_EVIDENCE_TERMS
+        score, terms, blocked = 0.0, [], False
+        for part in dict.fromkeys([text, *word_windows(text, self.WINDOW_WORDS)]):
+            part_score, part_terms = _model.predict(part)
+            evidence = sum(1 for term, _contribution in part_terms if self._is_evidence(term))
+            part_blocked = part_score >= self.threshold and evidence >= self.MIN_EVIDENCE_TERMS
+            # A part that blocks comes before a higher score without evidence.
+            if (part_blocked, part_score) > (blocked, score):
+                score, terms, blocked = part_score, part_terms, part_blocked
 
         return GuardResult(
             blocked=blocked,
@@ -280,6 +287,6 @@ class MLInjectionClassifier(InputGuard):
             details={
                 "ml_score": round(score, 3),
                 "threshold": self.threshold,
-                "top_terms": [(t, round(s, 3)) for t, s in top_terms],
+                "top_terms": [(t, round(s, 3)) for t, s in terms[:5]],
             },
         )

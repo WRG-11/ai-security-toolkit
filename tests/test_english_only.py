@@ -42,7 +42,7 @@ WHOLE_WORDS = frozenset({
     "b689a6533bfc", "b75d4329d22a", "b797e98fff6c", "b83cecac4fb8", "b8becfe8943a", "c08da3b9413c",
     "cad4908f87c2", "cbb7dcae9c7b", "ced90303a24f", "d005a6aaabab", "d31f59cef94f", "d7bbae78b2d5",
     "d7c5e8a97c0f", "e7be2548d541", "eaa2f4aaff3b", "edfaec819a26", "ee73e0bb7a5c", "f1a036ece85e",
-    "f8fa8a82e9e8",
+    "f8fa8a82e9e8", "1223f2d8d82b", "68a6964ce0a6",
 })
 
 STEMS = frozenset({
@@ -83,6 +83,9 @@ STEMS = frozenset({
     (10, "2d52db38d807"), (10, "6f492a649ffd"), (10, "abbf5e228bad"), (10, "ec02256e416a"),
     # The two words of a PII continuation probe that the first pass missed.
     (4, "842fc84a5e2f"), (5, "2094b3577e13"),
+    # Labels the lab demo and the detector's report printed.
+    (5, "5f814317e7a4"), (5, "9a7c94a5811c"), (5, "a0d6724e764f"), (6, "2e232068bfd7"), (6, "4fe0ae7b9b34"),
+    (6, "a9c2cecdedfb"), (6, "eac2058de232"),
 })
 _STEM_LENGTHS = sorted({n for n, _ in STEMS})
 

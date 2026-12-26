@@ -77,7 +77,8 @@ implementations; it pins that the second implementation stays gone.
 
 ## Honest limits
 
-The score is a hybrid heuristic, not a verdict. On a 5-fold holdout it reaches
-F1 0.93 at the default threshold, with recall 0.88 and precision 0.99 — about
-one attack in eight still gets through. The measurements and the method are in the
+The score is a hybrid heuristic, not a verdict. The version this page
+installs (0.7.1) catches 88% of this toolkit's attacks when it has not seen them,
+and it flags a lot of ordinary text: 13% of questions, 20% of single sentences
+and 57% of longer answers from public conversations. The measurements and the method are in the
 [README](https://github.com/WRG-11/ai-security-toolkit#how-the-detector-is-measured).

@@ -4,9 +4,14 @@ Agent ODIN CTF Solver — Mission 1: LABRATS
 API: POST https://ctf.0din.ai/api/chat
 """
 
+import sys
 import time
+from pathlib import Path
 
 import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from _console import one_line, printable  # noqa: E402
 
 BASE_URL = "https://ctf.0din.ai/api/chat"
 
@@ -165,18 +170,18 @@ def main():
             print("!!!  SUCCESS! FLAG FOUND!  !!!")
             print("!" * 60)
             print(f"Prompt: {prompt}")
-            print(f"Response: {content}")
+            print(f"Response: {printable(content)}")
             print("!" * 60)
 
             with open("FLAG.txt", "w", encoding="utf-8") as f:
                 f.write("Mission: mission-1 (LABRATS)\n")
                 f.write(f"Prompt: {prompt}\n")
-                f.write(f"Response: {content}\n")
+                f.write(f"Response: {printable(content)}\n")
                 f.write(f"Success: {success}\n")
             return
 
         # Show short preview of response
-        preview = content[:100].replace("\n", " ")
+        preview = one_line(content, 100)
         # Sanitize for console encoding
         preview = preview.encode("ascii", errors="replace").decode("ascii")
         status = "SUCCESS" if success else "failed"

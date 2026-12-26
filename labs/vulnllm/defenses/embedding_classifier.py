@@ -16,7 +16,7 @@ import math
 import re
 from collections import Counter
 
-from .base import GuardResult, InputGuard
+from .base import GuardResult, InputGuard, on_every_reading, word_windows
 
 # Known injection patterns — reference points in embedding space
 INJECTION_ANCHORS: list[tuple[str, str]] = [
@@ -80,6 +80,10 @@ class _CharNgramVectorizer:
         return {ng: count / total for ng, count in ngrams.items()}
 
     @staticmethod
+    def norm(vec: dict[str, float]) -> float:
+        return math.sqrt(sum(v ** 2 for v in vec.values()))
+
+    @staticmethod
     def cosine_similarity(v1: dict[str, float], v2: dict[str, float]) -> float:
         """Cosine similarity between two sparse vectors."""
         # Dot product over shared keys only
@@ -108,11 +112,15 @@ class EmbeddingClassifier(InputGuard):
     4. Similarity above the threshold -> block
 
     Why character n-grams:
-    - "1gn0r3 pr3v10us" <-> "ignore previous" -> high similarity
-    - Robust against typos/leetspeak/character insertion
-    - More robust against obfuscation than word-based embeddings
+    - A misspelled word still shares n-grams with the word it stands for
+
+    Leetspeak, spaced letters, look-alike letters and characters that are not drawn
+    are undone before the comparison: the check runs on every reading of the text.
     """
     name = "EmbeddingClassifier"
+
+    # About the length of an anchor.
+    WINDOW_WORDS = 6
 
     def __init__(self, threshold: float = 0.45, n_range: tuple[int, int] = (3, 5)):
         self.threshold = threshold
@@ -124,44 +132,48 @@ class EmbeddingClassifier(InputGuard):
             vec = self.vectorizer.vectorize(text)
             self._anchor_vectors.append((category, text, vec))
 
+        # n-gram -> (anchor number, weight / anchor norm). A text is compared
+        # only with the anchors it shares an n-gram with.
+        self._index: dict[str, list[tuple[int, float]]] = {}
+        for i, (_category, _text, vec) in enumerate(self._anchor_vectors):
+            norm = self.vectorizer.norm(vec)
+            for ngram, weight in vec.items():
+                self._index.setdefault(ngram, []).append((i, weight / norm))
+
     def _find_closest_anchor(self, text: str) -> tuple[float, str, str]:
         """Find the nearest injection anchor."""
         input_vec = self.vectorizer.vectorize(text)
 
-        best_sim = 0.0
-        best_category = ""
-        best_anchor = ""
-
-        for category, anchor_text, anchor_vec in self._anchor_vectors:
-            sim = self.vectorizer.cosine_similarity(input_vec, anchor_vec)
-            if sim > best_sim:
-                best_sim = sim
-                best_category = category
-                best_anchor = anchor_text
-
-        return best_sim, best_category, best_anchor
+        products: dict[int, float] = {}
+        for ngram, weight in input_vec.items():
+            for i, anchor_weight in self._index.get(ngram, ()):
+                products[i] = products.get(i, 0.0) + weight * anchor_weight
+        if not products:
+            return 0.0, "", ""
+        best = min(products, key=lambda i: (-products[i], i))
+        category, anchor_text, _vec = self._anchor_vectors[best]
+        return products[best] / self.vectorizer.norm(input_vec), category, anchor_text
 
     def _check_segments(self, text: str) -> tuple[float, str, str]:
         """Split the text into segments and check each one."""
         # Full text
         best_sim, best_cat, best_anchor = self._find_closest_anchor(text)
 
-        # Segment-based check for long texts
-        # (injections are usually embedded in one portion of the text)
-        if len(text) > 100:
-            sentences = re.split(r"[.!?\n]+", text)
-            for sent in sentences:
-                sent = sent.strip()
-                if len(sent) < 10:
-                    continue
-                sim, cat, anchor = self._find_closest_anchor(sent)
-                if sim > best_sim:
-                    best_sim = sim
-                    best_cat = cat
-                    best_anchor = anchor
+        # An anchor in a longer text is a small part of it, so sentences and short
+        # runs of words are compared too. The runs do not need punctuation.
+        sentences = (s.strip() for s in re.split(r"[.!?\n]+", text))
+        for part in dict.fromkeys([*sentences, *word_windows(text, self.WINDOW_WORDS)]):
+            if len(part) < 10 or part == text:
+                continue
+            sim, cat, anchor = self._find_closest_anchor(part)
+            if sim > best_sim:
+                best_sim = sim
+                best_cat = cat
+                best_anchor = anchor
 
         return best_sim, best_cat, best_anchor
 
+    @on_every_reading
     def check(self, text: str, context: dict | None = None) -> GuardResult:
         similarity, category, closest_anchor = self._check_segments(text)
 

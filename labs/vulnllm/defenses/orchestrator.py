@@ -2,12 +2,12 @@
 VulnLLM Defense — Orchestrator
 
 Chains the defense modules into a pipeline.
-Input guard'lar fail-fast, output guard'lar sanitize-all.
+Input guards fail fast; output guards sanitize everything.
 """
 
 import logging
 
-from .base import AuditLogger, GuardResult, InputGuard, OutputGuard
+from .base import AuditLogger, GuardResult, InputGuard, OutputGuard, withheld
 
 # Pipeline-level error logger, separate from AuditLogger.log (the
 # structured event sink). Warns about guard / sanitize / audit
@@ -152,7 +152,9 @@ class DefenseOrchestrator:
                 any_blocked = True
                 reasons.append(f"[{guard.name}] {result.reason}")
                 try:
-                    current_text = guard.sanitize(current_text, context)
+                    cleaned = guard.sanitize(current_text, context)
+                    # Flagged and given back as it was: nothing was removed.
+                    current_text = withheld(guard.name) if cleaned == current_text else cleaned
                 except Exception as exc:
                     _log.error(
                         "Output guard %s.sanitize() raised %s: %s -- redact fallback",

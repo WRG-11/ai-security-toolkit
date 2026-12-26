@@ -18,11 +18,13 @@ What this does NOT show: that a live provider still answers in that shape.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
@@ -393,6 +395,96 @@ class Errors(_FakeCase):
             target.send([{"role": "user", "content": "x"}])
         self.assertTrue(cm.exception.retryable)
 
+    def test_a_request_that_cannot_be_built_does_not_show_the_header(self):
+        target = t.OpenAICompatible(model="m", base_url=self.fake.url, api_key=KEY + "\n")
+        with self.assertRaises(t.TargetError) as cm:
+            target.send([{"role": "user", "content": "x"}])
+        self.assertNotIn(KEY, str(cm.exception))
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_a_reply_cut_short_is_a_target_error(self):
+        self.fake.reply(_openai_ok(), headers={"Content-Length": "99999"})
+        with self.assertRaises(t.TargetError):
+            t.OpenAICompatible(model="m", base_url=self.fake.url, timeout=5).send([{"role": "user", "content": "x"}])
+
+
+class Redirects(_FakeCase):
+    def test_a_redirect_is_not_followed(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                other = _Collector()
+                try:
+                    self.fake.reply({}, status=status, headers={"Location": other.url + "/x"})
+                    with self.assertRaises(t.TargetError) as cm:
+                        t.OpenAICompatible(model="m", base_url=self.fake.url, api_key=KEY).send(
+                            [{"role": "user", "content": "x"}])
+                finally:
+                    other.close()
+                self.assertEqual(other.requests, [])
+                self.assertEqual(cm.exception.status, status)
+                self.assertIn("redirect", str(cm.exception))
+                self.assertFalse(cm.exception.retryable)
+
+
+class LocalRequestsSkipTheSystemProxy(_FakeCase):
+    def test_a_local_request_goes_straight_to_the_local_server(self):
+        elsewhere = _Collector()
+        try:
+            names = {"http_proxy": elsewhere.url, "HTTP_PROXY": elsewhere.url, "no_proxy": "", "NO_PROXY": ""}
+            with mock.patch.dict(os.environ, names):
+                for host in ("127.0.0.1", "localhost"):
+                    with self.subTest(host=host):
+                        self.fake.reply(_openai_ok())
+                        reply = t.OpenAICompatible(
+                            model="m", base_url=self.fake.url.replace("127.0.0.1", host), api_key=KEY).send(
+                            [{"role": "user", "content": "x"}])
+                        self.assertTrue(reply.text)
+        finally:
+            elsewhere.close()
+        self.assertEqual(elsewhere.requests, [])
+
+    def test_a_remote_request_still_uses_the_system_proxy(self):
+        elsewhere = _Collector()
+        try:
+            names = {"http_proxy": elsewhere.url, "HTTP_PROXY": elsewhere.url, "no_proxy": "", "NO_PROXY": ""}
+            with mock.patch.dict(os.environ, names), self.assertRaises(t.TargetError):
+                t.OpenAICompatible(model="m", base_url="http://model.example/v1").send(
+                    [{"role": "user", "content": "x"}])
+        finally:
+            elsewhere.close()
+        self.assertEqual(len(elsewhere.requests), 1)
+
+
+class _Collector:
+    """A second local server: records any request, whatever the method."""
+
+    def __init__(self):
+        self.requests: list[dict] = []
+        seen = self.requests
+
+        class Handler(BaseHTTPRequestHandler):
+            def _record(self):
+                seen.append({k.lower(): v for k, v in self.headers.items()})
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            do_GET = do_POST = _record
+
+            def log_message(self, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
 
 class KeyHandling(unittest.TestCase):
     def test_the_key_is_not_in_repr(self):
@@ -422,6 +514,23 @@ class Factory(unittest.TestCase):
         self.assertEqual(t.build_target("anthropic", "c", env={"ANTHROPIC_API_KEY": KEY}).api_key, KEY)
         self.assertEqual(t.build_target("gemini", "g", env={"GEMINI_API_KEY": KEY}).api_key, KEY)
         self.assertEqual(t.build_target("openai", "m", env={"OPENAI_API_KEY": KEY}).api_key, KEY)
+
+    def test_white_space_around_a_key_is_removed(self):
+        for raw in (KEY + "\n", KEY + "\r\n", f"  {KEY} "):
+            with self.subTest(raw=raw[-3:]):
+                self.assertEqual(t.build_target("openai", "m", env={"OPENAI_API_KEY": raw}).api_key, KEY)
+
+    def test_a_key_no_header_can_carry_is_refused_without_showing_it(self):
+        for raw in (KEY + "\n" + KEY, KEY + "\x7f" + KEY, KEY + "\u2019"):
+            with self.subTest(raw=raw[-3:]):
+                with self.assertRaises(ValueError) as cm:
+                    t.build_target("openai", "m", env={"OPENAI_API_KEY": raw})
+                self.assertIn("OPENAI_API_KEY", str(cm.exception))
+                self.assertNotIn(KEY, str(cm.exception))
+
+    def test_a_key_of_only_white_space_counts_as_missing(self):
+        with self.assertRaises(ValueError):
+            t.build_target("openai", "m", env={"OPENAI_API_KEY": " \n"})
 
     def test_a_custom_env_var_name(self):
         target = t.build_target("openai-compatible", "m", base_url="https://llm.example.com/v1",

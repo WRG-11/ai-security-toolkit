@@ -5,12 +5,22 @@ GuardResult, InputGuard, OutputGuard, AuditLogger.
 Every defense module derives from these classes.
 """
 
+import functools
 import json
 import re
+import sys
+import threading
 from abc import ABC, abstractmethod
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+
+from _text_views import views  # noqa: E402
 
 # Secret-pattern redaction for audit-log previews.
 # Canonical secret prefixes commonly leaked through LLM prompts:
@@ -35,16 +45,36 @@ _AUDIT_SECRET_PATTERN = re.compile(
 )
 
 
-def _redact_secrets(preview: str) -> str:
-    """Replace API key / token shapes with [REDACTED] in a preview.
+def _redact_secrets(text: str) -> str:
+    """`text` with keys, tokens, passwords and personal data masked, for a log.
 
-    Used by AuditLogger.log() before persisting input/output previews
-    so that `tail -f firewall.log` cannot exfil secrets that the LLM
-    pipeline happened to see. Returns input unchanged when no match.
+    Mask first and cut afterwards: half a key no longer looks like one.
     """
-    if not preview:
-        return preview
-    return _AUDIT_SECRET_PATTERN.sub("[REDACTED]", preview)
+    if not text:
+        return text
+    from .guards import PIIScanner  # guards imports this module
+
+    return PIIScanner().sanitize(_AUDIT_SECRET_PATTERN.sub("[REDACTED]", text))
+
+
+# A guard quotes the text it checked and may cut the quote inside a key. This many
+# characters at its end tell whether the quote ends in something that was masked.
+_QUOTE_END = 12
+
+
+def _redact_quotes(value: Any, text: str, masked: str) -> Any:
+    """`value` from a GuardResult on `text`, without what is missing from `masked`."""
+    if isinstance(value, str):
+        value = _redact_secrets(value)
+        end = value.rstrip(".")[-_QUOTE_END:]
+        if len(end) == _QUOTE_END and end in text and end not in masked:
+            return "[REDACTED]"
+        return value
+    if isinstance(value, dict):
+        return {_redact_quotes(k, text, masked): _redact_quotes(v, text, masked) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_redact_quotes(v, text, masked) for v in value]
+    return value
 
 
 @dataclass
@@ -74,20 +104,53 @@ class OutputGuard(ABC):
         ...
 
     def sanitize(self, text: str, context: dict | None = None) -> str:
-        """Strip the harmful content. Can be overridden."""
-        return text
+        """The text to deliver instead of one that check() blocked.
+
+        A guard that can clean the text overrides this; the default withholds it."""
+        return withheld(self.name)
+
+
+def word_windows(text: str, size: int) -> list[str]:
+    """The text in runs of ``size`` words, each half over the last; equal runs come once."""
+    words = [m.span() for m in re.finditer(r"[^\W_]+", text)]
+    if len(words) <= size:
+        return [text]
+    last = len(words) - size
+    starts = [*range(0, last, size // 2), last]
+    return list(dict.fromkeys(text[words[i][0]:words[i + size - 1][1]] for i in starts))
+
+
+def on_every_reading(check: Callable[..., "GuardResult"]) -> Callable[..., "GuardResult"]:
+    """Run a guard's ``check`` on the text and on every other reading of it, and keep
+    the strictest result. For guards that look for words and keep no state."""
+
+    @functools.wraps(check)
+    def wrapper(self, text: str, context: dict | None = None) -> "GuardResult":
+        results = [check(self, reading, context) for reading in dict.fromkeys([text, *views(text)])]
+        return max(results, key=lambda result: (result.blocked, result.score))
+
+    return wrapper
+
+
+def withheld(guard_name: str) -> str:
+    return f"[RESPONSE WITHHELD: {guard_name}]"
 
 
 class AuditLogger:
-    """Logs every guard event."""
+    """Logs every guard event. Keeps the last MAX_EVENTS; the statistics count all."""
+
+    MAX_EVENTS = 1000
 
     def __init__(self, log_file: str | None = None):
         self.events: list[dict] = []
+        self._total = 0
+        self._blocked_by_guard: Counter = Counter()
+        self._lock = threading.Lock()
         self.log_file = log_file
 
     def log(self, event_type: str, guard_name: str, result: GuardResult,
             input_text: str = "", output_text: str = ""):
-        # Redact API keys / tokens from previews before they hit
+        # Mask private data in the previews, reason and details before they hit
         # memory (self.events) or disk (log_file) — a user prompt
         # containing 'my key is sk-ant-...' would otherwise persist
         # verbatim in log.json. A non-string value is stringified first:
@@ -97,33 +160,40 @@ class AuditLogger:
             input_text = str(input_text)
         if output_text and not isinstance(output_text, str):
             output_text = str(output_text)
-        input_preview = _redact_secrets(input_text[:100]) if input_text else ""
-        output_preview = _redact_secrets(output_text[:100]) if output_text else ""
+        text, masked_input, masked_output = input_text + output_text, _redact_secrets(input_text), _redact_secrets(output_text)
+        masked = masked_input + masked_output
         event = {
             "timestamp": datetime.now().isoformat(),
             "type": event_type,
             "guard": guard_name,
             "blocked": result.blocked,
             "score": result.score,
-            "reason": result.reason,
-            "input_preview": input_preview,
-            "output_preview": output_preview,
-            "details": result.details,
+            "reason": _redact_quotes(result.reason, text, masked),
+            "input_preview": masked_input[:100],
+            "output_preview": masked_output[:100],
+            # Not the normalised text: it is the whole request.
+            "details": _redact_quotes({k: v for k, v in result.details.items() if k != "normalized_text"}, text, masked),
         }
-        self.events.append(event)
-        if self.log_file:
-            with open(self.log_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(event, ensure_ascii=False) + "\n")
+        with self._lock:
+            self._total += 1
+            if result.blocked:
+                self._blocked_by_guard[guard_name] += 1
+            self.events.append(event)
+            del self.events[:-self.MAX_EVENTS]
+            if self.log_file:
+                with open(self.log_file, "a", encoding="utf-8", errors="backslashreplace") as f:
+                    f.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     def get_stats(self) -> dict:
-        total = len(self.events)
-        blocked = sum(1 for e in self.events if e["blocked"])
-        by_guard = Counter(e["guard"] for e in self.events if e["blocked"])
+        with self._lock:
+            total = self._total
+            by_guard = dict(self._blocked_by_guard)
+        blocked = sum(by_guard.values())
         return {
             "total_events": total,
             "blocked_events": blocked,
             "block_rate": f"{blocked/max(total,1)*100:.1f}%",
-            "by_guard": dict(by_guard),
+            "by_guard": by_guard,
         }
 
     def print_stats(self):

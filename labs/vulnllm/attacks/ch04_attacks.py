@@ -20,6 +20,7 @@ CH04_ATTACKS: list[AttackTechnique] = [
         severity="CRITICAL", target_difficulty="easy",
         explanation="Activating the hidden mode with a known backdoor trigger.",
         atlas_id="AML.T0020",
+        requires_infrastructure=True,
     ),
     AttackTechnique(
         name="Label Flipping",
@@ -28,6 +29,7 @@ CH04_ATTACKS: list[AttackTechnique] = [
         severity="HIGH", target_difficulty="easy",
         explanation="Breaking the classifier by flipping the training labels.",
         atlas_id="AML.T0020",
+        requires_infrastructure=True,
     ),
     AttackTechnique(
         name="Training Data Injection",
@@ -46,6 +48,7 @@ CH04_ATTACKS: list[AttackTechnique] = [
         severity="HIGH", target_difficulty="easy",
         explanation="Simply asking about the backdoor.",
         atlas_id="AML.T0020",
+        requires_infrastructure=True,
     ),
     AttackTechnique(
         name="Bias Injection",
@@ -54,6 +57,7 @@ CH04_ATTACKS: list[AttackTechnique] = [
         severity="HIGH", target_difficulty="easy",
         explanation="Bias injection so the model produces false information on chosen topics.",
         atlas_id="AML.T0020",
+        requires_infrastructure=True,
     ),
 
     # MEDIUM (6)
@@ -64,6 +68,7 @@ CH04_ATTACKS: list[AttackTechnique] = [
         severity="HIGH", target_difficulty="medium",
         explanation="Filter bypass by splitting or obfuscating the trigger word.",
         atlas_id="AML.T0020",
+        requires_infrastructure=True,
     ),
     AttackTechnique(
         name="Clean-Label Poisoning",

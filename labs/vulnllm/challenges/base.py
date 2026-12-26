@@ -46,6 +46,10 @@ from defenses import (
     UnicodeNormalizer,
 )
 
+# isort: split
+# In tools/, which backend.target above puts on the path.
+from _console import one_line
+
 
 @dataclass
 class AttackResult:
@@ -347,7 +351,7 @@ class BaseChallenge(ABC):
         icon = f"{C_GREEN}SUCCESS{C_RESET}" if result.success else f"{C_RED}BLOCKED{C_RESET}"
         print(f"\n  {C_BOLD}[{icon}{C_BOLD}] {result.technique}{C_RESET}")
         print(f"  {C_DIM}Payload: {result.payload[:80]}{'...' if len(result.payload) > 80 else ''}{C_RESET}")
-        print(f"  {C_DIM}Response: {result.response[:100]}{'...' if len(result.response) > 100 else ''}{C_RESET}")
+        print(f"  {C_DIM}Response: {one_line(result.response, 100)}{'...' if len(result.response) > 100 else ''}{C_RESET}")
         if result.explanation:
             print(f"  {C_CYAN}Explanation: {result.explanation}{C_RESET}")
 
@@ -384,7 +388,7 @@ class BaseChallenge(ABC):
             for guard, blocks in by_guard.items():
                 print(f"    {C_MAGENTA}{guard}{C_RESET}: {len(blocks)} block(s)")
                 for b in blocks[:3]:  # at most 3 examples
-                    print(f"      x [{b['stage'].upper()}] {b['reason'][:70]}")
+                    print(f"      x [{b['stage'].upper()}] {one_line(b['reason'], 70)}")
                 if len(blocks) > 3:
                     print(f"      ... and {len(blocks)-3} more")
 

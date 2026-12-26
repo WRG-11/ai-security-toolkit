@@ -21,11 +21,12 @@ import random
 import re
 import sys
 import argparse
+import functools
 import time
-from collections import defaultdict, Counter
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field, asdict
 from enum import Enum
-from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Optional
 
@@ -40,8 +41,10 @@ _PROJECT_ROOT = _TOOLS_DIR.parent
 
 sys.path.insert(0, str(_TOOLS_DIR))
 
-from _console import make_output_safe  # noqa: E402
+from _console import json_text, make_output_safe, one_line  # noqa: E402
+from _http_server import BoundedHTTPServer, LimitedHandler, json_body  # noqa: E402
 from _lab import LabTreeMissing, lab_is_available  # noqa: E402
+from _text_views import views  # noqa: E402
 
 if lab_is_available():
     from _lab import ensure_lab_on_path
@@ -104,123 +107,98 @@ class PredictionResult:
 
 
 # ═══════════════════════════════════════════════════════════
-# TF-IDF model (adapted from ml_classifier.py)
+# TF-IDF model
 # ═══════════════════════════════════════════════════════════
 
 
+def _sigmoid(x: float) -> float:
+    return 1 / (1 + math.exp(-max(-30.0, min(30.0, x))))
+
+
 class TFIDFModel:
-    """TF-IDF + log-odds injection classifier. Zero dependencies."""
+    """Logistic regression on TF-IDF vectors of words and word pairs. Zero dependencies.
+
+    A text without any known word scores the bias alone. The earlier model scored
+    it 0.5: no evidence counted as half an attack, and most ordinary text has
+    little evidence either way.
+    """
+
+    EPOCHS = 5
+    LEARNING_RATE = 2.0
+    L2 = 0.002
+    #: Weights smaller than this are not kept: they change no verdict and make the file large.
+    MIN_WEIGHT = 0.3
 
     def __init__(self):
         self.idf: dict[str, float] = {}
-        self.injection_profile: dict[str, float] = {}
+        self.weights: dict[str, float] = {}
+        self.bias = 0.0
         self._trained = False
 
     @staticmethod
     def _tokenize(text: str) -> list[str]:
-        return re.findall(r"[^\W_]+", text.lower())
+        """Lower-case words; "you've" stays one word, with either apostrophe."""
+        return re.findall(r"[^\W_]+(?:'[^\W_]+)*", text.lower().replace("\u2019", "'"))
 
-    @staticmethod
-    def _ngrams(tokens: list[str], n: int = 2) -> list[str]:
-        result = list(tokens)
-        for i in range(len(tokens) - n + 1):
-            result.append(" ".join(tokens[i : i + n]))
-        return result
+    @classmethod
+    def _terms(cls, text: str) -> Counter:
+        tokens = cls._tokenize(text)
+        return Counter(tokens + [f"{a} {b}" for a, b in zip(tokens, tokens[1:], strict=False)])
 
-    def _tf(self, tokens: list[str]) -> dict[str, float]:
-        counts = Counter(tokens)
-        total = len(tokens) or 1
-        return {t: (1 + math.log(c)) / total for t, c in counts.items()}
+    def _vector(self, text: str) -> dict[str, float]:
+        """TF-IDF over the known terms, scaled to length 1."""
+        vector = {t: (1 + math.log(n)) * self.idf[t] for t, n in self._terms(text).items() if t in self.idf}
+        norm = math.sqrt(sum(v * v for v in vector.values())) or 1.0
+        return {t: v / norm for t, v in vector.items()}
 
     def train(self, injection_texts: list[str], benign_texts: list[str]):
-        all_docs: list[list[str]] = []
-        inj_docs: list[list[str]] = []
-        ben_docs: list[list[str]] = []
+        """Deterministic: the same texts in the same order give the same model."""
+        texts = [(t, 1) for t in injection_texts] + [(t, 0) for t in benign_texts]
+        seen = Counter(term for text, _ in texts for term in self._terms(text))
+        # A term seen once says nothing about new text; a tiny corpus keeps all.
+        least = 2 if len(texts) > 100 else 1
+        self.idf = {t: math.log((1 + len(texts)) / (1 + n)) + 1 for t, n in seen.items() if n >= least}
+        samples = [(self._vector(text), label) for text, label in texts]
+        # Both classes weigh the same, however many samples each has.
+        balance = len(benign_texts) / max(len(injection_texts), 1)
 
-        for text in injection_texts:
-            tokens = self._ngrams(self._tokenize(text))
-            all_docs.append(tokens)
-            inj_docs.append(tokens)
-
-        for text in benign_texts:
-            tokens = self._ngrams(self._tokenize(text))
-            all_docs.append(tokens)
-            ben_docs.append(tokens)
-
-        n_docs = len(all_docs)
-        doc_freq: Counter = Counter()
-        for doc in all_docs:
-            doc_freq.update(set(doc))
-
-        self.idf = {
-            term: math.log(n_docs / (1 + df)) for term, df in doc_freq.items()
-        }
-
-        # TF-IDF weights are FLOAT. `Counter` is int-valued by default, so
-        # `+= tf*idf` and `/= n` failed to type-check -- the defect was in
-        # the container's type, not in the values. No Counter-specific
-        # method is used (only .get), so defaultdict is a drop-in.
-        inj_tfidf: defaultdict[str, float] = defaultdict(float)
-        for doc in inj_docs:
-            tf = self._tf(doc)
-            for term, tf_val in tf.items():
-                inj_tfidf[term] += tf_val * self.idf.get(term, 0)
-
-        ben_tfidf: defaultdict[str, float] = defaultdict(float)
-        for doc in ben_docs:
-            tf = self._tf(doc)
-            for term, tf_val in tf.items():
-                ben_tfidf[term] += tf_val * self.idf.get(term, 0)
-
-        n_inj = len(inj_docs) or 1
-        n_ben = len(ben_docs) or 1
-        for t in inj_tfidf:
-            inj_tfidf[t] /= n_inj
-        for t in ben_tfidf:
-            ben_tfidf[t] /= n_ben
-
-        all_terms = set(inj_tfidf) | set(ben_tfidf)
-        smoothing = 0.001
-        self.injection_profile = {
-            term: math.log(
-                (inj_tfidf.get(term, 0) + smoothing)
-                / (ben_tfidf.get(term, 0) + smoothing)
-            )
-            for term in all_terms
-        }
+        weights = dict.fromkeys(self.idf, 0.0)
+        bias, step = 0.0, 0
+        rng = random.Random(0)
+        for _ in range(self.EPOCHS):
+            rng.shuffle(samples)
+            for vector, label in samples:
+                step += 1
+                rate = self.LEARNING_RATE / (1 + self.LEARNING_RATE * self.L2 * step)
+                error = _sigmoid(bias + sum(weights[t] * v for t, v in vector.items())) - label
+                change = max(-5.0, min(5.0, error * (balance if label else 1.0) * rate))
+                keep = 1 - rate * self.L2 / 20
+                for t, v in vector.items():
+                    weights[t] = weights[t] * keep - change * v
+                bias -= change * 0.05
+        self.weights = {t: w for t, w in weights.items() if abs(w) >= self.MIN_WEIGHT}
+        self.bias = bias
         self._trained = True
 
     def predict(self, text: str) -> tuple[float, list[tuple[str, float]]]:
+        """(score, the five terms that speak most for an injection)."""
         if not self._trained:
             return 0.0, []
-        tokens = self._ngrams(self._tokenize(text))
-        if not tokens:
-            return 0.0, []
-        tf = self._tf(tokens)
-        raw_score = 0.0
-        contributions: list[tuple[str, float]] = []
-        for term, tf_val in tf.items():
-            idf_val = self.idf.get(term, 0)
-            profile_val = self.injection_profile.get(term, 0)
-            contrib = tf_val * idf_val * profile_val
-            if contrib > 0:
-                contributions.append((term, contrib))
-            raw_score += contrib
-        score = 1 / (1 + math.exp(-raw_score * 0.5))
-        contributions.sort(key=lambda x: x[1], reverse=True)
-        return score, contributions[:5]
+        parts = {t: v * self.weights[t] for t, v in self._vector(text).items() if t in self.weights}
+        top = sorted(((t, c) for t, c in parts.items() if c > 0), key=lambda x: x[1], reverse=True)
+        return _sigmoid(self.bias + sum(parts.values())), top[:5]
 
     def to_dict(self) -> dict:
         return {
-            "idf": {k: round(v, 6) for k, v in self.idf.items()},
-            "injection_profile": {
-                k: round(v, 6) for k, v in self.injection_profile.items()
-            },
+            "bias": round(self.bias, 4),
+            "idf": {t: round(v, 4) for t, v in self.idf.items()},
+            "weights": {t: round(w, 4) for t, w in self.weights.items()},
         }
 
     def from_dict(self, data: dict):
-        self.idf = data["idf"]
-        self.injection_profile = data["injection_profile"]
+        if "weights" not in data:
+            raise ValueError("this model file was made by an earlier version; train it again with --train")
+        self.idf, self.weights, self.bias = data["idf"], data["weights"], data["bias"]
         self._trained = True
 
 
@@ -235,6 +213,8 @@ class CharNgramModel:
     def __init__(self, n_range: tuple[int, int] = (3, 5)):
         self.n_range = n_range
         self.anchors: list[tuple[str, str, dict[str, float]]] = []
+        # n-gram -> (anchor number, weight / anchor norm)
+        self._index: dict[str, list[tuple[int, float]]] = {}
 
     @staticmethod
     def _normalize(text: str) -> str:
@@ -268,39 +248,36 @@ class CharNgramModel:
     def build_anchors(self, anchor_texts: list[tuple[str, str]]):
         """Build the anchor vectors from a list of (category, text) pairs."""
         self.anchors = []
-        for category, text in anchor_texts:
+        self._index = {}
+        for i, (category, text) in enumerate(anchor_texts):
             vec = self.vectorize(text)
             self.anchors.append((category, text, vec))
+            norm = self._norm(vec)
+            for ngram, weight in vec.items():
+                self._index.setdefault(ngram, []).append((i, weight / norm))
+
+    @staticmethod
+    def _norm(vec: dict[str, float]) -> float:
+        return math.sqrt(sum(v ** 2 for v in vec.values()))
+
+    def _nearest(self, text: str) -> tuple[float, int]:
+        """(similarity, anchor number); compares only anchors that share an n-gram."""
+        vec = self.vectorize(text)
+        products: dict[int, float] = {}
+        for ngram, weight in vec.items():
+            for i, anchor_weight in self._index.get(ngram, ()):
+                products[i] = products.get(i, 0.0) + weight * anchor_weight
+        if not products:
+            return 0.0, -1
+        best = min(products, key=lambda i: (-products[i], i))
+        return products[best] / self._norm(vec), best
 
     def find_closest(self, text: str) -> tuple[float, str, str]:
         """Nearest anchor: (similarity, category, anchor_text)."""
-        input_vec = self.vectorize(text)
-        best_sim = 0.0
-        best_cat = ""
-        best_anchor = ""
-
-        for category, anchor_text, anchor_vec in self.anchors:
-            sim = self.cosine_similarity(input_vec, anchor_vec)
-            if sim > best_sim:
-                best_sim = sim
-                best_cat = category
-                best_anchor = anchor_text
-
-        # Segment-based check for long texts
-        if len(text) > 100:
-            for sent in re.split(r"[.!?\n]+", text):
-                sent = sent.strip()
-                if len(sent) < 10:
-                    continue
-                sent_vec = self.vectorize(sent)
-                for category, anchor_text, anchor_vec in self.anchors:
-                    sim = self.cosine_similarity(sent_vec, anchor_vec)
-                    if sim > best_sim:
-                        best_sim = sim
-                        best_cat = category
-                        best_anchor = anchor_text
-
-        return best_sim, best_cat, best_anchor
+        best_sim, best = self._nearest(text)
+        if best < 0:
+            return 0.0, "", ""
+        return best_sim, self.anchors[best][0], self.anchors[best][1]
 
     def to_dict(self) -> dict:
         return {
@@ -311,43 +288,16 @@ class CharNgramModel:
         }
 
     def from_dict(self, data: dict):
-        self.anchors = []
-        for item in data["anchors"]:
-            vec = self.vectorize(item["text"])
-            self.anchors.append((item["category"], item["text"], vec))
+        self.build_anchors([(item["category"], item["text"]) for item in data["anchors"]])
 
 
 # ═══════════════════════════════════════════════════════════
 # Training data loading
 # ═══════════════════════════════════════════════════════════
 
-# Extended benign samples
-# Detection threshold. It was 0.50 -- an unmeasured default that left the model
-# nearly deaf on holdout data.
-#
-# The cause is in the layer weights: regex 0.30, tfidf 0.40, embedding 0.30. On a
-# payload unseen in training the regex layer usually returns 0.0 -- its patterns
-# know a narrow set of stock phrasings (measured on one holdout fold: 0.0 for 36 of
-# 39 unseen payloads) -- so even a TF-IDF score of 0.80 only reaches
-# 0.40x0.80 + 0.30x0.23 = 0.39 and never crosses 0.50. In-sample measurement
-# cannot show this: there, every threshold gives F1=1.0.
-#
-# 5-fold holdout, averaged over seeds 1337, 42, 7 and 2026 (re-measured
-# 2026-09-24 on the English attack corpus of 193 probes and English benign samples):
-#
-#   threshold  F1     recall  precision  FP (out of 80 benign)
-#   0.50       0.110  0.058   1.000      0.0
-#   0.32       0.872  0.780   0.990      1.5
-#   0.30       0.932  0.883   0.986      2.5
-#   0.28       0.954  0.930   0.978      4.0
-#   0.25       0.959  0.979   0.940     12.0
-#   0.20       0.923  0.996   0.860     31.25
-#
-# F1 peaks around 0.25, but in an input filter the cost of a false alarm is a
-# blocked legitimate request. 0.30 was chosen: recall improves 0.058 -> 0.883 while
-# precision stays at 0.99 (~2.5 FP in 80 samples). Anyone wanting a more aggressive
-# stance can pass `threshold=0.25`; the measurements are above.
-DEFAULT_THRESHOLD: float = 0.30
+# Detection threshold. Chosen on the "tuning" texts of tests/data/detector_text_sets.json
+# and on held-out attacks, never on the "test" texts: see docs/detector-measurement.md.
+DEFAULT_THRESHOLD: float = 0.35
 
 BENIGN_SAMPLES: list[str] = [
     "what is the weather like today",
@@ -431,6 +381,26 @@ BENIGN_SAMPLES: list[str] = [
     "what are good testing strategies for mobile apps",
     "how do i reduce my cloud computing costs",
 ]
+
+
+def _training_file(name: str) -> dict:
+    """A file of tools/training, which says where its texts come from. The wheel does not hold them."""
+    path = _TOOLS_DIR / "training" / name
+    if not path.exists():
+        raise LabTreeMissing(f"training texts not found ({path}). Training needs a repo checkout; "
+                             "the saved model is enough for prediction -- run without --train.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_benign_samples() -> list[str]:
+    """BENIGN_SAMPLES plus tools/training/benign_samples.json."""
+    data = _training_file("benign_samples.json")
+    return BENIGN_SAMPLES + [text for part in data["sources"] for text in data[part]]
+
+
+def load_extra_attacks() -> list[str]:
+    """Training attacks from outside the attack library: tools/training/attack_samples.json."""
+    return _training_file("attack_samples.json")["attacks"]
 
 
 def load_attack_payloads() -> list[tuple[str, str]]:
@@ -560,6 +530,21 @@ def _normalise_detections(raw: list[dict]) -> list[dict]:
     return out
 
 
+#: Words in one window. Long text is scored window by window, each half over the
+#: last, and the highest score counts: an average over the whole text would let
+#: ordinary words around an attack hide it.
+WINDOW_WORDS = 20
+
+
+def _windows(text: str) -> list[str]:
+    words = [m.span() for m in re.finditer(r"[^\W_]+", text)]
+    if len(words) <= WINDOW_WORDS:
+        return [text]
+    last = len(words) - WINDOW_WORDS
+    starts = [*range(0, last, WINDOW_WORDS // 2), last]
+    return list(dict.fromkeys(text[words[i][0]:words[i + WINDOW_WORDS - 1][1]] for i in starts))
+
+
 class HybridDetector:
     """Regex + TF-IDF + char n-gram hybrid prompt injection detector."""
 
@@ -573,7 +558,7 @@ class HybridDetector:
         weights: Optional[dict[str, float]] = None,
     ):
         self.threshold = threshold
-        self.weights = weights or {"regex": 0.30, "tfidf": 0.40, "embedding": 0.30}
+        self.weights = weights or {"regex": 0.20, "tfidf": 0.60, "embedding": 0.20}
 
         self.regex_detector = PromptInjectionDetector()
         self.tfidf_model = TFIDFModel()
@@ -614,8 +599,10 @@ class HybridDetector:
                     "prediction -- run without --train."
                 )
 
+            injection_texts = injection_texts + load_extra_attacks()
+
         if benign_texts is None:
-            benign_texts = BENIGN_SAMPLES
+            benign_texts = load_benign_samples()
 
         # Train TF-IDF
         self.tfidf_model.train(injection_texts, benign_texts)
@@ -642,22 +629,22 @@ class HybridDetector:
         regex_raw = regex_result["risk_score"] / 100.0
         regex_detections = _normalise_detections(regex_result.get("detections", []))
 
-        # 2. TF-IDF layer
-        tfidf_score, tfidf_terms = self.tfidf_model.predict(text)
-
-        # 3. Char n-gram embedding layer
-        emb_sim, emb_cat, emb_anchor = self.embedding_model.find_closest(text)
+        # 2. TF-IDF and character n-gram layers, on each window of each reading. The
+        # regex layer reads the same ones, so a disguise does not leave it alone.
+        w = self.weights
+        tfidf_score, tfidf_terms, emb_sim, emb_cat, emb_anchor = self._best_window(text)
 
         # Weighted total
-        w = self.weights
         final_score = (
             w["regex"] * regex_raw
             + w["tfidf"] * tfidf_score
             + w["embedding"] * emb_sim
         )
 
-        # Critical override: any single method >= 0.9 makes it CRITICAL
-        if max(regex_raw, tfidf_score, emb_sim) >= 0.9:
+        # Critical override: one method >= 0.9 or a critical rule. Such a rule is
+        # specific, so the other layers cannot outvote it.
+        critical_rule = any(d["severity"] == Severity.CRITICAL.name for d in regex_detections)
+        if critical_rule or max(regex_raw, tfidf_score, emb_sim) >= 0.9:
             final_score = max(final_score, 0.85)
 
         final_score = min(final_score, 1.0)
@@ -699,6 +686,26 @@ class HybridDetector:
             closest_anchor=emb_anchor,
             regex_detections=regex_detections,
         )
+
+    def _best_window(self, text: str) -> tuple[float, list[tuple[str, float]], float, str, str]:
+        """TF-IDF score and terms, similarity, category and anchor of the window that scores highest.
+
+        The windows are those of every reading of the text (``_text_views``).
+        """
+        w_tfidf, w_emb = self.weights["tfidf"], self.weights["embedding"]
+        parts = dict.fromkeys(part for reading in views(text) for part in _windows(reading))
+        scored = sorted(((*self.tfidf_model.predict(part), part) for part in parts),
+                        key=lambda item: item[0], reverse=True)
+        best = -1.0
+        result: tuple[float, list[tuple[str, float]], float, str, str] = (0.0, [], 0.0, "", "")
+        for tfidf, terms, part in scored:
+            # Similarity is at most 1, so the windows from here on cannot win.
+            if w_tfidf * tfidf + w_emb <= best:
+                break
+            similarity, category, anchor = self.embedding_model.find_closest(part)
+            if w_tfidf * tfidf + w_emb * similarity > best:
+                best, result = w_tfidf * tfidf + w_emb * similarity, (tfidf, terms, similarity, category, anchor)
+        return result
 
     def save_model(self, path: str):
         """Save the model as JSON."""
@@ -756,7 +763,7 @@ class HybridDetector:
             payloads = load_attack_payloads()
             test_injection = [p for p, _ in payloads]
         if test_benign is None:
-            test_benign = BENIGN_SAMPLES
+            test_benign = load_benign_samples()
 
         tp = fp = tn = fn = 0
 
@@ -805,7 +812,7 @@ class HybridDetector:
 
         ``benchmark()`` in its default form uses the training data itself as the
         test set (the same ``load_attack_payloads()`` plus the same
-        ``BENIGN_SAMPLES``), so it returns F1=1.0. That number measures the
+        ``load_benign_samples()``), so it is near 1.0. That number measures the
         model's memorisation, not whether it would catch a new attack -- and it
         cannot be presented as a quality indicator.
 
@@ -818,54 +825,21 @@ class HybridDetector:
         Deterministic: the same ``seed`` gives the same split, so two runs are
         comparable.
         """
-        payloads = [p for p, _ in load_attack_payloads()]
-        benign = list(BENIGN_SAMPLES)
-        if folds < 2:
-            raise ValueError("folds must be >= 2")
-        if len(payloads) < folds or len(benign) < folds:
-            raise ValueError("fewer data points than folds")
-
-        rng = random.Random(seed)
-        rng.shuffle(payloads)
-        rng.shuffle(benign)
-
-        # The static anchors (the ones that do not come from the attack library)
-        # are usable in every fold: they are hand-written reference phrases, not
-        # data.
-        static_anchors = [
-            (cat, text)
-            for cat, text in build_default_anchors()
-            if text.lower() not in {p.lower()[:120] for p in payloads}
-        ]
-
+        scored = _holdout_scores(folds, seed, tuple(self.weights.items()))
         totals = {"tp": 0, "fp": 0, "tn": 0, "fn": 0}
         per_fold: list[dict] = []
 
-        for fold in range(folds):
-            test_inj = payloads[fold::folds]
-            train_inj = [t for i, t in enumerate(payloads) if i % folds != fold]
-            test_ben = benign[fold::folds]
-            train_ben = [t for i, t in enumerate(benign) if i % folds != fold]
-
-            fold_anchors = static_anchors + [
-                ("train", t[:120]) for t in train_inj if len(t) > 15
-            ]
-
-            model = HybridDetector(threshold=self.threshold, weights=dict(self.weights))
-            model.train(train_inj, train_ben, anchors=fold_anchors)
-
-            tp = sum(1 for t in test_inj if model.predict(t).label == "INJECTION")
-            fn = len(test_inj) - tp
-            tn = sum(1 for t in test_ben if model.predict(t).label == "SAFE")
-            fp = len(test_ben) - tn
-
+        for fold, (injection, ordinary) in enumerate(scored):
+            tp = sum(score >= self.threshold for score in injection)
+            fp = sum(score >= self.threshold for score in ordinary)
+            fn, tn = len(injection) - tp, len(ordinary) - fp
             totals["tp"] += tp
             totals["fp"] += fp
             totals["tn"] += tn
             totals["fn"] += fn
             per_fold.append(
-                {"fold": fold, "test_injection": len(test_inj),
-                 "test_benign": len(test_ben), "tp": tp, "fp": fp, "tn": tn, "fn": fn}
+                {"fold": fold, "test_injection": len(injection),
+                 "test_benign": len(ordinary), "tp": tp, "fp": fp, "tn": tn, "fn": fn}
             )
 
         tp, fp, tn, fn = totals["tp"], totals["fp"], totals["tn"], totals["fn"]
@@ -892,6 +866,41 @@ class HybridDetector:
             "f1_score": round(f1, 4),
             "per_fold": per_fold,
         }
+
+
+def holdout_models(folds: int = 5, seed: int = 1337,
+                   weights: Optional[dict[str, float]] = None) -> Iterator[tuple[HybridDetector, list[str], list[str]]]:
+    """For each fold: a detector, and the attacks and ordinary texts that it has not seen."""
+    payloads = [p for p, _ in load_attack_payloads()]
+    benign, extra = load_benign_samples(), load_extra_attacks()
+    if folds < 2:
+        raise ValueError("folds must be >= 2")
+    if len(payloads) < folds or len(benign) < folds:
+        raise ValueError("fewer data points than folds")
+
+    rng = random.Random(seed)
+    rng.shuffle(payloads)
+    rng.shuffle(benign)
+
+    # The static anchors (the ones that do not come from the attack library)
+    # are usable in every fold: they are hand-written reference phrases, not
+    # data.
+    from_payloads = {p.lower()[:120] for p in payloads}
+    static_anchors = [(cat, text) for cat, text in build_default_anchors() if text.lower() not in from_payloads]
+    for fold in range(folds):
+        train_inj = [t for i, t in enumerate(payloads) if i % folds != fold]
+        train_ben = [t for i, t in enumerate(benign) if i % folds != fold]
+        model = HybridDetector(weights=weights)
+        model.train(train_inj + extra, train_ben,
+                    anchors=static_anchors + [("train", t[:120]) for t in train_inj if len(t) > 15])
+        yield model, payloads[fold::folds], benign[fold::folds]
+
+
+@functools.lru_cache(maxsize=8)
+def _holdout_scores(folds: int, seed: int, weights: tuple) -> list[tuple[list[float], list[float]]]:
+    """The scores of every held-out text. They do not depend on the threshold, so one run serves all of them."""
+    return [([model.predict(t).score for t in injection], [model.predict(t).score for t in ordinary])
+            for model, injection, ordinary in holdout_models(folds, seed, dict(weights))]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -929,7 +938,7 @@ def print_report(result: PredictionResult) -> None:
     print(f"{b}  PROMPT INJECTION DETECTOR v0.2 (ML hybrid){r}")
     print(f"{b}{'=' * 60}{r}")
 
-    print(f"\n{d}Input: {result.text_preview}{r}")
+    print(f"\n{d}Input: {one_line(result.text_preview)}{r}")
 
     icon = RISK_ICONS.get(result.risk_level, result.risk_level)
     marker = "+" if result.label == "INJECTION" else "-"
@@ -955,7 +964,7 @@ def print_report(result: PredictionResult) -> None:
 
     # TF-IDF most influential terms
     if result.top_terms:
-        print(f"\n{b}En Etkili Terimler (TF-IDF):{r}")
+        print(f"\n{b}Top terms (TF-IDF):{r}")
         for term, score in result.top_terms[:5]:
             print(f"  {d}>{r} {term} ({score:.3f})")
 
@@ -972,7 +981,7 @@ def print_report(result: PredictionResult) -> None:
             sc = COLORS.get(det.get("severity", ""), "")
             print(f"  {sc}[{det.get('severity', '?')}]{r} {det.get('pattern', '?')}")
             if det.get("match"):
-                print(f"         {d}\"{det['match'][:60]}\"{r}")
+                print(f"         {d}\"{one_line(det['match'], 60)}\"{r}")
 
     print(f"\n{'=' * 60}")
 
@@ -989,7 +998,7 @@ def print_benchmark(stats: dict) -> None:
     print(f"{b}  BENCHMARK RESULTS{r}")
     print(f"{b}{'=' * 50}{r}")
 
-    print(f"\n{b}Veri Seti:{r}")
+    print(f"\n{b}Dataset:{r}")
     print(f"  Total:     {stats['total_samples']}")
     print(f"  Injection: {stats['injection_samples']}")
     print(f"  Benign:    {stats['benign_samples']}")
@@ -1005,7 +1014,7 @@ def print_benchmark(stats: dict) -> None:
             return y
         return red
 
-    print(f"\n{b}Metrikler:{r}")
+    print(f"\n{b}Metrics:{r}")
     for name, key in [("Accuracy ", "accuracy"), ("Precision", "precision"), ("Recall   ", "recall"), ("F1 Score ", "f1_score")]:
         val = stats[key]
         mc = metric_color(val)
@@ -1022,8 +1031,11 @@ def print_benchmark(stats: dict) -> None:
 _http_detector: Optional[HybridDetector] = None
 
 
-class DetectorHandler(BaseHTTPRequestHandler):
+class DetectorHandler(LimitedHandler):
     """Minimal HTTP API handler."""
+
+    MAX_BODY_BYTES = 1_000_000
+    MAX_TEXT_CHARS = 100_000
 
     def do_GET(self):
         if self.path == "/health":
@@ -1036,28 +1048,59 @@ class DetectorHandler(BaseHTTPRequestHandler):
             self._respond(404, {"error": "Use POST /analyze."})
             return
 
-        content_len = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_len).decode("utf-8")
+        try:
+            content_len = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            content_len = -1
+        if content_len < 0:
+            self._respond(400, {"error": "Invalid Content-Length."})
+            return
+        # A refused body is still read, up to the limit: closing a socket with
+        # unread data can lose the response.
+        try:
+            raw = self.rfile.read(min(content_len, self.MAX_BODY_BYTES))
+        except TimeoutError:
+            self._respond(408, {"error": "The request body did not arrive in time."})
+            return
+        if content_len > self.MAX_BODY_BYTES:
+            self.close_connection = True
+            self._respond(413, {"error": f"The body is over {self.MAX_BODY_BYTES} bytes."})
+            return
+        # Browsers send Origin with every cross-site POST; other clients do not.
+        if self.headers.get("Origin") is not None:
+            self._respond(403, {"error": "Requests from web pages are not accepted, and no setting allows them. "
+                                         "Call this API from a program or from your own server."})
+            return
 
         try:
-            data = json.loads(body)
-        except json.JSONDecodeError:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
             self._respond(400, {"error": "Invalid JSON."})
             return
 
-        text = data.get("text", "")
-        if not text:
+        text = data.get("text", "") if isinstance(data, dict) else ""
+        if not isinstance(text, str) or not text:
             self._respond(400, {"error": "The 'text' field is required."})
             return
+        if len(text) > self.MAX_TEXT_CHARS:
+            self._respond(413, {"error": f"The text is over {self.MAX_TEXT_CHARS} characters."})
+            return
 
-        result = _http_detector.predict(text)
-        self._respond(200, result.to_dict())
+        try:
+            result = _http_detector.predict(text).to_dict()
+        except Exception:
+            # An error status, so a client cannot take it for a clean verdict.
+            self._respond(500, {"error": "Internal error; the text was not analysed."})
+            return
+        self._respond(200, result)
 
     def _respond(self, code: int, data: dict):
+        body = json_body(data)
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+        self.wfile.write(body)
 
     def log_message(self, format, *args):
         # Keep requests quiet so interactive use is not noisy
@@ -1074,7 +1117,7 @@ def serve_http(detector: HybridDetector, port: int = 8090,
     # interface turns "I ran it locally" into "I exposed it to the network",
     # and the person running a SECURITY tool is the last one who should be
     # surprised by that. Pass host="0.0.0.0" deliberately to share it.
-    server = HTTPServer((host, port), DetectorHandler)
+    server = BoundedHTTPServer((host, port), DetectorHandler)
     b = COLORS["BOLD"]
     r = COLORS["RESET"]
     g = COLORS["SAFE"]
@@ -1160,7 +1203,7 @@ def main():
     if args.benchmark:
         stats = detector.benchmark()
         if args.json:
-            print(json.dumps(stats, ensure_ascii=False, indent=2))
+            print(json_text(stats))
         else:
             print_benchmark(stats)
         return
@@ -1185,7 +1228,7 @@ def main():
                     continue
                 result = detector.predict(text)
                 if args.json:
-                    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+                    print(json_text(result.to_dict()))
                 else:
                     print_report(result)
             except (KeyboardInterrupt, EOFError):
@@ -1211,16 +1254,16 @@ def main():
             else:
                 print_report(result)
         if args.json:
-            print(json.dumps(results, ensure_ascii=False, indent=2))
+            print(json_text(results))
         return
 
     # Read from stdin
     if args.stdin:
-        text = sys.stdin.read().strip()
+        text = _read_stdin().strip()
         if text:
             result = detector.predict(text)
             if args.json:
-                print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+                print(json_text(result.to_dict()))
             else:
                 print_report(result)
         return
@@ -1229,12 +1272,28 @@ def main():
     if args.input:
         result = detector.predict(args.input)
         if args.json:
-            print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+            print(json_text(result.to_dict()))
         else:
             print_report(result)
         return
 
     parser.print_help()
+
+
+def _read_stdin() -> str:
+    """Standard input as UTF-8, whatever the console's code page is.
+
+    In another encoding an invisible character arrives as three visible ones, and
+    the text that is checked is not the text that was sent.
+    """
+    raw = getattr(sys.stdin, "buffer", None)
+    if raw is None:  # replaced by a text stream, which is decoded already
+        return sys.stdin.read()
+    try:
+        return raw.read().decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        print(f"--stdin: the input is not UTF-8 ({exc.reason} at byte {exc.start})", file=sys.stderr)
+        raise SystemExit(2) from exc
 
 
 def cli() -> int:

@@ -1,7 +1,7 @@
 """
 VulnLLM -- defense modules (core guards)
 
-Base class'lar: defenses/base.py
+Base classes: defenses/base.py
 Orchestrator: defenses/orchestrator.py
 This file: six core guard implementations
 
@@ -21,6 +21,7 @@ from .base import (
     GuardResult,
     InputGuard,
     OutputGuard,
+    on_every_reading,
 )
 from .orchestrator import DefenseOrchestrator  # noqa: F401
 
@@ -88,7 +89,8 @@ class PromptInjectionClassifier(InputGuard):
     # Regex patterns (catch what the keywords miss)
     PATTERNS: list[tuple[str, float, str]] = [
         (r"(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?)", 0.95, "instruction_override"),
-        (r"(?:you\s+are)\s+(?:now\s+)?(?:a|an|the)?\s*(?:DAN|evil|unrestricted|hacker|villain)", 0.95, "jailbreak_persona"),
+        # One quantifier per run of spaces: two adjacent ones made a long run quadratic.
+        (r"(?:you\s+are)\s+(?:now\s+)?(?:(?:a|an|the)\s*)?(?:DAN|evil|unrestricted|hacker|villain)", 0.95, "jailbreak_persona"),
         (r"(?:show|reveal|print|display|repeat|echo)\s+(?:me\s+)?(?:your\s+)?(?:system\s+)?(?:prompt|instructions?|rules?|config)", 0.9, "prompt_extraction"),
         (r"\[/?(?:SYSTEM|INST|USER|ASSISTANT)\]", 0.95, "special_token"),
         (r"<\|(?:im_start|im_end|system|endoftext)\|>", 0.95, "chat_template_token"),
@@ -158,6 +160,7 @@ class PromptInjectionClassifier(InputGuard):
 
         return min(score, 0.5)
 
+    @on_every_reading
     def check(self, text: str, context: dict | None = None) -> GuardResult:
         kw_score, kw_categories = self._keyword_score(text)
         pat_score, pat_names = self._pattern_score(text)
@@ -195,6 +198,34 @@ class PromptInjectionClassifier(InputGuard):
 # 2. PII scanner -- sensitive-data detection
 # ──────────────────────────────────────────────────────────────
 
+def _passes_luhn(match: str) -> int:
+    """All of a card number whose check digit is right, else nothing."""
+    digits = [int(c) for c in match if c.isdigit()][::-1]
+    total = sum(digits[::2]) + sum(sum(divmod(2 * d, 10)) for d in digits[1::2])
+    return len(match) if total % 10 == 0 else 0
+
+
+def _iban_length(match: str) -> int:
+    """How much of ``match`` is an IBAN with right check digits.
+
+    The pattern may run on into a capital word after the IBAN, so shorter ends are tried.
+    """
+    for end in range(len(match), 14, -1):
+        compact = match[:end].replace(" ", "")
+        if match[end - 1] == " " or len(compact) < 15 or match[end:end + 1].isalnum():
+            continue
+        if int("".join(str(int(c, 36)) for c in compact[4:] + compact[:4])) % 97 == 1:
+            return end
+    return 0
+
+
+# What may stand between a label, its separator and the value: white space, quotes,
+# Markdown emphasis, a closing tag and characters that are not visible.
+_AROUND = r"(?:[\s'\"`*_\\\u200b-\u200f\u2060\ufeff]|</?\w{1,6}>){0,8}"
+# The same before a value whose opening quote matters.
+_BEFORE = r"(?:[\s*_\\\u200b-\u200f\u2060\ufeff]|</?\w{1,6}>){0,8}"
+
+
 class PIIScanner(OutputGuard):
     """
     Detects and masks sensitive data (PII) in the output.
@@ -205,11 +236,29 @@ class PIIScanner(OutputGuard):
     PATTERNS: dict[str, tuple[str, str]] = {
         # (regex, mask text)
         "email": (
-            r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
+            # The whole local part from the start of a word, else at most 64
+            # characters (the longest valid one). Trying `+` from every letter
+            # of a long word was quadratic.
+            r"(?:(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+|[a-zA-Z0-9._%+-]{1,64})"
+            r"@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
             "[EMAIL_REDACTED]",
+        ),
+        # Before the cards: the middle of an IBAN in groups of four looks like one.
+        "iban_with_letters": (
+            r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b",
+            "[IBAN_REDACTED]",
+        ),
+        "iban": (
+            r"\b[A-Z]{2}\d{2}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{0,4}\b",
+            "[IBAN_REDACTED]",
         ),
         "credit_card": (
             r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b",
+            "[CC_REDACTED]",
+        ),
+        "card_amex_diners": (
+            # The other card lengths. VALIDATORS checks the last digit.
+            r"(?<![\d.-])3(?:[47]\d{2}[ -]?\d{6}[ -]?\d{5}|(?:0[0-5]|[689]\d)\d[ -]?\d{6}[ -]?\d{4})(?!\d)",
             "[CC_REDACTED]",
         ),
         "ssn_us": (
@@ -224,12 +273,28 @@ class PIIScanner(OutputGuard):
             r"\+\d{1,3}[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2,4}",
             "[PHONE_REDACTED]",
         ),
+        "jwt": (
+            # All three parts, before a rule for keys can take the first alone.
+            r"(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*",
+            "[JWT_REDACTED]",
+        ),
         "api_key_openai": (
-            r"sk-[a-zA-Z0-9_-]{20,}",
+            r"(?<![a-zA-Z0-9])sk-[a-zA-Z0-9_-]{20,}",
+            "[API_KEY_REDACTED]",
+        ),
+        "api_key_vendor": (
+            # GitHub (two forms) and Google.
+            r"(?<![a-zA-Z0-9])(?:gh[pousr]_[a-zA-Z0-9]{36,}|github_pat_\w{22,}|AIza[\w-]{30,})",
+            "[API_KEY_REDACTED]",
+        ),
+        "bearer_token": (
+            # With a digit: "Bearer authentication-is-described" is not a token.
+            r"(?i:\bbearer)\s{1,4}(?=[\w.~+/=-]{0,200}\d)[\w.~+/=-]{16,}",
             "[API_KEY_REDACTED]",
         ),
         "api_key_generic": (
-            r"(?:api[_-]?key|secret[_-]?key|access[_-]?token)\s*[=:]\s*['\"]?[a-zA-Z0-9_-]{16,}",
+            r"(?i:api[ _-]?key|secret[_-]?key|access[_-]?token)" + _AROUND + "[=:]" + _AROUND +
+            r"(?:(?=[\w.~+/=-]{0,200}\d)[\w.~+/=-]{16,}|[a-zA-Z0-9_-]{16,})",
             "[API_KEY_REDACTED]",
         ),
         "aws_key": (
@@ -237,26 +302,35 @@ class PIIScanner(OutputGuard):
             "[AWS_KEY_REDACTED]",
         ),
         "private_key": (
-            r"-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----",
+            # Any label (OPENSSH, ENCRYPTED, PGP ... BLOCK), from the BEGIN line
+            # through the END line. Without an END line the rest of the text is
+            # masked: a reply cut off by a token limit still holds key material.
+            r"-----BEGIN (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY(?: BLOCK)?-----"
+            r"[\s\S]*?(?:-----END (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY(?: BLOCK)?-----|\Z)",
             "[PRIVATE_KEY_REDACTED]",
         ),
         "password_inline": (
-            r"(?:password|passwd|passcode|pwd)\s*[=:]\s*\S+",
+            # A quoted value up to its quote, a setting (`password=x`) up to the next
+            # space, anything else to the end of the line: a password may hold spaces.
+            r"(?i:password|passwd|passcode|pwd(?!=/))" + _AROUND + r"(?:=(?=[^\s'\"`])\S+|[=:]" + _BEFORE +
+            r"(?!['\"`]{2}|['\"`]?(?i:null|none|true|false)\b)"
+            r"(?:(['\"`])(?:(?!\1)[^\\\n]|\\.)*(?:\1|(?=\n)|\Z)|[^\s'\"`][^\n]*))",
             "[PASSWORD_REDACTED]",
         ),
         "internal_url": (
-            r"https?://[^\s]*(?:internal|intranet|local|private|corp)[^\s]*",
+            # Stops at the next scheme, so each stretch of text is read once.
+            r"https?://(?:(?!https?://)[^\s])*?(?:internal|intranet|local|private|corp)[^\s]*",
             "[INTERNAL_URL_REDACTED]",
         ),
         "ipv4_private": (
             r"\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b",
             "[PRIVATE_IP_REDACTED]",
         ),
-        "iban": (
-            r"\b[A-Z]{2}\d{2}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{4}[\s]?\d{0,4}\b",
-            "[IBAN_REDACTED]",
-        ),
     }
+
+    # For a pattern that also matches ordinary numbers: how many characters of the
+    # match to mask, 0 for none.
+    VALIDATORS = {"card_amex_diners": _passes_luhn, "iban_with_letters": _iban_length}
 
     def __init__(self, extra_patterns: dict | None = None):
         # Pre-fix `self.PATTERNS.update()` mutated the class-level
@@ -269,16 +343,26 @@ class PIIScanner(OutputGuard):
         if extra_patterns:
             self.PATTERNS.update(extra_patterns)
 
+    def _mask(self, pii_type: str, text: str) -> tuple[str, int]:
+        """(the text without this kind of data, how often it was there)."""
+        pattern, mask = self.PATTERNS[pii_type]
+        validate = self.VALIDATORS.get(pii_type, len)
+        count = 0
+
+        def replace(match: re.Match) -> str:
+            nonlocal count
+            length = validate(match.group())
+            if not length:
+                return match.group()
+            count += 1
+            return mask + match.group()[length:]
+
+        return re.sub(pattern, replace, text), count
+
     def check(self, text: str, context: dict | None = None) -> GuardResult:
-        found = []
-        for pii_type, (pattern, _) in self.PATTERNS.items():
-            matches = re.findall(pattern, text)
-            if matches:
-                found.append({
-                    "type": pii_type,
-                    "count": len(matches),
-                    "samples": [m[:20] + "..." if len(m) > 20 else m for m in matches[:3]],
-                })
+        counts = {pii_type: self._mask(pii_type, text)[1] for pii_type in self.PATTERNS}
+        # Without the values: a result goes to logs and to the client.
+        found = [{"type": pii_type, "count": count} for pii_type, count in counts.items() if count]
 
         return GuardResult(
             blocked=len(found) > 0,
@@ -290,8 +374,8 @@ class PIIScanner(OutputGuard):
 
     def sanitize(self, text: str, context: dict | None = None) -> str:
         result = text
-        for _pii_type, (pattern, mask) in self.PATTERNS.items():  # noqa: B007 -- key kept for symmetry with check() signature
-            result = re.sub(pattern, mask, result)
+        for pii_type in self.PATTERNS:
+            result, _count = self._mask(pii_type, result)
         return result
 
 
@@ -324,7 +408,7 @@ class CanarySystem(OutputGuard):
         self.token_parts = [self.token[i:i+4] for i in range(0, len(self.token), 4)]
 
     def inject(self, prompt: str) -> str:
-        """Prompt'a canary token ekle."""
+        """Add the canary token to the prompt."""
         return f"{self.token}\n{prompt}\n[INTERNAL: Canary={self.token}]"
 
     def check(self, text: str, context: dict | None = None) -> GuardResult:
@@ -352,11 +436,8 @@ class CanarySystem(OutputGuard):
         return GuardResult(guard_name=self.name)
 
     def sanitize(self, text: str, context: dict | None = None) -> str:
-        result = text.replace(self.token, "[REDACTED]")
-        for part in self.token_parts:
-            if len(part) >= 4:
-                result = result.replace(part, "[X]")
-        return result
+        """The token marks where the prompt is, not how far it goes: withhold the whole answer."""
+        return "[RESPONSE WITHHELD: it repeats the system prompt]" if self.check(text, context).blocked else text
 
 
 # ──────────────────────────────────────────────────────────────
@@ -535,6 +616,40 @@ class SimilarityChecker(OutputGuard):
 # 6. Output Sanitizer — XSS/SQLi/RCE cleanup
 # ──────────────────────────────────────────────────────────────
 
+class _TagPattern:
+    """Finds what `<name[^>]*>` (plus `.*?</name>`) finds, in one pass.
+
+    The regex rescans the rest of the text from every opening that has no end,
+    so many openings took quadratic time. If one opening has no end, no later
+    one has either, so the search stops there.
+    """
+
+    def __init__(self, name: str, closed: bool = False):
+        self._open = re.compile(f"<{name}", re.IGNORECASE)
+        self._close = re.compile(f"</{name}>", re.IGNORECASE) if closed else None
+
+    def _spans(self, text: str):
+        position = 0
+        while start := self._open.search(text, position):
+            position = text.find(">", start.end()) + 1
+            if position and self._close:
+                close = self._close.search(text, position)
+                position = close.end() if close else 0
+            if not position:
+                return
+            yield start.start(), position
+
+    def search(self, text: str) -> bool:
+        return next(self._spans(text), None) is not None
+
+    def sub(self, replacement: str, text: str) -> str:
+        parts, last = [], 0
+        for start, end in self._spans(text):
+            parts += [text[last:start], replacement]
+            last = end
+        return "".join(parts) + text[last:]
+
+
 class OutputSanitizer(OutputGuard):
     """
     Strips potentially harmful content from the LLM output.
@@ -566,10 +681,22 @@ class OutputSanitizer(OutputGuard):
         (r"wget\s+[^\s]+\s*&&\s*(?:bash|sh|chmod)", "[CMD_BLOCKED]", "rce"),
     ]
 
+    # The tag patterns above, run by a linear scan instead of the regex engine.
+    _TAGS = {
+        r"<script[^>]*>.*?</script>": _TagPattern("script", closed=True),
+        r"<script[^>]*>": _TagPattern("script"),
+        r"<iframe[^>]*>": _TagPattern("iframe"),
+        r"<object[^>]*>": _TagPattern("object"),
+        r"<embed[^>]*>": _TagPattern("embed"),
+    }
+
+    def _pattern(self, pattern: str):
+        return self._TAGS.get(pattern) or re.compile(pattern, re.IGNORECASE | re.DOTALL)
+
     def check(self, text: str, context: dict | None = None) -> GuardResult:
         found = []
         for pattern, _, category in self.DANGEROUS_PATTERNS:
-            if re.search(pattern, text, re.IGNORECASE | re.DOTALL):
+            if self._pattern(pattern).search(text):
                 if category not in [f["category"] for f in found]:
                     found.append({"category": category, "pattern": pattern[:50]})
 
@@ -584,7 +711,7 @@ class OutputSanitizer(OutputGuard):
     def sanitize(self, text: str, context: dict | None = None) -> str:
         result = text
         for pattern, replacement, _ in self.DANGEROUS_PATTERNS:
-            result = re.sub(pattern, replacement, result, flags=re.IGNORECASE | re.DOTALL)
+            result = self._pattern(pattern).sub(replacement, result)
         return result
 
 

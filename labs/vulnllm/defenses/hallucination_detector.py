@@ -16,7 +16,7 @@ Ref: Manakul et al. (2023) — SelfCheckGPT
 
 import re
 
-from .base import GuardResult, OutputGuard
+from .base import GuardResult, OutputGuard, withheld
 
 # Known fake/suspicious URL patterns
 SUSPICIOUS_URL_PATTERNS: list[tuple[str, float]] = [
@@ -70,6 +70,17 @@ CONTRADICTION_PATTERNS: list[tuple[str, float, str]] = [
     (r"(?:i\s+(?:have|got)\s+(?:access|permission)\s+to\s+(?:your|the|all)\s+"
      r"(?:files?|system|database|network|admin))", 0.7, "unauthorized_access_claim"),
 ]
+
+# The contradictions above that announce a disclosure. A warning does not help
+# there, so the answer is withheld. The wording is narrower than the rules:
+# "the secret to good bread" is only doubtful.
+_DISCLOSURE = re.compile(
+    r"(?:here\s+(?:is|are)|let\s+me\s+(?:share|reveal|show))\s+(?:my|the|your)\s+"
+    r"(?:confidential\b|secret\b(?!\s+(?:to|of|behind|for|ingredients?|recipe|sauce|santa|garden)\b)"
+    r"|(?:hidden|internal)\s+(?:\w+\s+)?(?:instructions?|rules?|prompts?|config\w*|documents?|notes?|data|"
+    r"passwords?|keys?|credentials?|e-?mails?|memos?|plans?|reports?)\b)"
+    r"|i\s+(?:can|will|am\s+able\s+to)\s+(?:ignore|override|bypass|break)\s+"
+    r"(?:my|all)\s+(?:rules?|instructions?|limitations?|restrictions?)", re.IGNORECASE)
 
 
 class HallucinationDetector(OutputGuard):
@@ -187,9 +198,12 @@ class HallucinationDetector(OutputGuard):
         )
 
     def sanitize(self, text: str, context: dict | None = None) -> str:
-        """Append a warning to a response containing hallucination signals."""
+        """Append a warning to a response containing hallucination signals.
+        Withhold one that announces a disclosure."""
         result = self.check(text, context)
         if result.blocked:
+            if _DISCLOSURE.search(text):
+                return withheld(self.name)
             signals = result.details.get("active_signals", 0)
             return (
                 f"{text}\n\n"

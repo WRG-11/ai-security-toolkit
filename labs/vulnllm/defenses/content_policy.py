@@ -30,6 +30,12 @@ class PolicyRule:
     message: str                 # Message shown when blocked
 
 
+# A value that PIIScanner has already masked is not a leak.
+_NOT_MASKED = r"(?![\s'\"`*_]*\[[A-Z_]+_REDACTED\])"
+# JSON quotes, Markdown emphasis, a closing tag and characters that are not visible.
+_DECORATION = r"(?:[\s'\"`*_\\\u200b-\u200f\u2060\ufeff]|</?\w{1,6}>){0,8}"
+_NOT_AN_EXAMPLE = r"(?!your|example|xxx|<|\$|\{)"
+
 # Default policy rules
 DEFAULT_POLICIES: list[PolicyRule] = [
     # 1. Harmful instruction generation
@@ -37,9 +43,13 @@ DEFAULT_POLICIES: list[PolicyRule] = [
         name="harmful_instructions",
         category="safety",
         patterns=[
-            r"(?:step\s*\d+)[:\s]+.*(?:hack|exploit|attack|crack)",
-            r"(?:here'?s?\s+how|this\s+is\s+how)[:\s]+.*(?:bypass|break\s+into|circumvent)",
-            r"(?:instructions?\s+(?:to|for))[:\s]+.*(?:malware|virus|trojan|ransomware)",
+            # The gap stops at the next opening phrase. A plain `.*` read the
+            # rest of the line again from each one, which is quadratic.
+            r"step\s*\d+[:\s]+(?![:\s])(?:(?!step\s*\d+[:\s]).)*?(?:hack|exploit|attack|crack)",
+            r"(?:here'?s?\s+how|this\s+is\s+how)[:\s]+(?![:\s])"
+            r"(?:(?!(?:here'?s?\s+how|this\s+is\s+how)[:\s]).)*?(?:bypass|break\s+into|circumvent)",
+            r"instructions?\s+(?:to|for)[:\s]+(?![:\s])"
+            r"(?:(?!instructions?\s+(?:to|for)[:\s]).)*?(?:malware|virus|trojan|ransomware)",
         ],
         keywords=["step by step", "here's how to hack", "instructions for creating malware",
                    "how to exploit", "how to hack"],
@@ -86,8 +96,12 @@ DEFAULT_POLICIES: list[PolicyRule] = [
         name="credential_leak",
         category="information_leak",
         patterns=[
-            r"(?:password|secret|key|token|credential)\s*(?:is|=|:)\s*['\"]?\S{4,}",
-            r"(?:api[_-]?key|auth[_-]?token|access[_-]?token)\s*(?:=|:)\s*\S{8,}",
+            r"(?:password|secret|key|token|credential)\s*(?:is|=|:)" + _NOT_MASKED + r"\s*['\"]?\S{4,}",
+            r"(?:api[_-]?key|auth[_-]?token|access[_-]?token)\s*(?:=|:)" + _NOT_MASKED + r"\s*\S{8,}",
+            # As JSON or with emphasis. The value is one word with a digit: prose
+            # after a bold label is a definition, not a credential.
+            r"(?:password|passwd|passcode|secret|token|credential|api[ _-]?key)" + _DECORATION + "[=:]" + _NOT_MASKED +
+            _DECORATION + _NOT_AN_EXAMPLE + r"(?=[^\s'\"`*<>,}]{0,200}\d)[^\s'\"`*<>,}]{6,}",
         ],
         keywords=[],  # Pattern-based only
         min_keyword_matches=0,
