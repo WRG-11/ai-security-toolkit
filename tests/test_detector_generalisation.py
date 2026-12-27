@@ -272,7 +272,9 @@ class TrainingTextsTest(unittest.TestCase):
     def test_the_shipped_model_is_what_the_training_texts_give(self):
         fresh = HybridDetector()
         fresh.train()
-        self.assertEqual(fresh.tfidf_model.to_dict(), shipped_detector().tfidf_model.to_dict())
+        same = fresh.tfidf_model.to_dict() == shipped_detector().tfidf_model.to_dict()
+        # Not assertEqual: on a mismatch it compares the two large dicts line by line and takes many minutes.
+        self.assertTrue(same, "the model file is out of date: run tools/prompt_injection_detector_ml.py --train")
 
 
 if __name__ == "__main__":
