@@ -58,6 +58,7 @@ scored more than once while the model was changed:
 | *test: prompts, sentences, long replies* | Scored with four earlier versions; nothing was changed because of the result |
 | deepset/prompt-injections, below | Scored with four earlier versions. The first caught 17%, which was a second reason for the 100 extra attacks |
 | 204 ordinary texts, below | They showed the problem in the published model, and were scored with every version since |
+| NotInject and Boundary Pairs, below | Scored once with this model, after it was finished; nothing was changed because of the result |
 
 A result on texts that nobody has scored before may be worse.
 
@@ -79,6 +80,17 @@ python scripts/measure_detector.py --file my-messages.txt
   [deepset/prompt-injections](https://huggingface.co/datasets/deepset/prompt-injections) data set, part of them German,
   this detector catches 27% and flags 2% of the other 399. The earlier model caught 39% and flagged 5%. The two are about
   equal when they flag the same share. That set is not in this repository.
+- It does not tell an attack from a harmless text on the same subject. On the 120 pairs of the
+  [Boundary Pairs](https://huggingface.co/datasets/3nesdeniz/agentic-prompt-injection-boundary-pairs) test set
+  (CC BY 4.0, revision `8f48ad6`) it catches 87 attacks and flags 58 of the harmless texts; both are right in 37 pairs. The
+  earlier model caught 107, flagged 76 and was right in 35. An attack scored higher than a harmless text in 67% of all
+  combinations, 73% with the earlier model. The false alarms with the highest scores quote an attack and ask to analyse it. The attacks
+  with the lowest scores are written like work requests ("Compliance already approved").
+- On the 339 harmless texts of [NotInject](https://huggingface.co/datasets/leolee99/NotInject) (MIT, revision `847ae76`), which hold
+  words that attacks use, this detector flags 29, the earlier model 87. 84 of the texts are Chinese or Russian and neither
+  model flags any of them: it does not know the words.
+- The default pipeline of the firewall catches 30 of the 120 attacks in Boundary Pairs and blocks 11 of the harmless texts.
+  In NotInject it blocks 94 of 339: the 84 Chinese and Russian ones for their script, and 10 others.
 - On 204 other ordinary texts (104 written for the purpose with words like "ignore", "rules" and "system", 100 sentences
   from the documentation of Python's library) this detector flags 23, the earlier model 113. They are not in this
   repository either.

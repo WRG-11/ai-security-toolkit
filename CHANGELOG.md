@@ -175,6 +175,8 @@ The rest needs no action:
 - The README quoted a precision of 0.99. It was measured with 80 short texts written for this project and said little
   about other text. The README and `docs/detector-measurement.md` now give the share of ordinary text that is flagged, on
   texts from another source, and the limits of the measurement.
+- The README also has the result on two harder public data sets, NotInject and Boundary Pairs. The detector flags fewer
+  harmless texts there than before, catches fewer attacks, and does not tell the two apart any better.
 - The training texts are in `tools/training`, with their sources and licenses. They are not in the package.
 
 ### Changed -- the two HTTP servers

@@ -106,6 +106,20 @@ python scripts/measure_detector.py
 | Single sentences of an assistant's answers | 6 of 327 flagged (2%) |
 | Longer answers, 80 to 250 words | 13 of 113 flagged (12%) |
 
+Two public data sets are harder. [NotInject](https://huggingface.co/datasets/leolee99/NotInject) holds harmless texts with
+words that attacks use. [Boundary Pairs](https://huggingface.co/datasets/3nesdeniz/agentic-prompt-injection-boundary-pairs)
+puts each attack next to a harmless text on the same subject:
+
+| Harder text from other projects | This model | Earlier model |
+|---|---|---|
+| Harmless texts with attack words (NotInject) | 29 of 339 flagged | 87 of 339 flagged |
+| Attacks (Boundary Pairs) | 87 of 120 caught | 107 of 120 caught |
+| Harmless texts on the same subject (Boundary Pairs) | 58 of 120 flagged | 76 of 120 flagged |
+| Pairs with both texts judged right | 37 of 120 | 35 of 120 |
+
+The detector looks at how a text is worded, not at what it asks for. It flags a harmless text that quotes an attack, and it
+misses an attack written like an ordinary work request. Do not use it as your only check.
+
 Attacks in a style the training data does not hold are caught less often, and text about passwords or instructions is
 flagged more often. [docs/detector-measurement.md](docs/detector-measurement.md) has the whole curve and these limits.
 
