@@ -326,6 +326,11 @@ The rest needs no action:
   README or `docs/` points at a missing file, or when a link into the README
   names a heading that is not there.
 
+### Removed
+
+- `.github/FUNDING.yml`. Its only link went to a newsletter page that is closed, so the repository no
+  longer shows a Sponsor button.
+
 ## [0.7.1] -- 2026-09-25 -- The firewall's CORS header no longer carries request input
 
 ### Fixed -- the CORS header echoed the request's own Origin
