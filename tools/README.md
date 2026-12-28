@@ -29,7 +29,7 @@ Written from scratch with zero dependencies (Python stdlib only) -- LLM red team
 | **Dependencies** | None (stdlib only) | None (stdlib only); any LLM to scan | None (stdlib only) |
 | **Modes** | CLI, interactive, HTTP server, file | CLI, JSON report, SARIF | CLI, interactive, HTTP proxy |
 | **Output** | Risk score + threat breakdown | OWASP-mapped report | Block/allow + audit log |
-| **Lines** | <!-- METRIC:lines_ml -->1257<!-- /METRIC:lines_ml --> | <!-- METRIC:lines_scanner -->1149<!-- /METRIC:lines_scanner --> | <!-- METRIC:lines_firewall -->1261<!-- /METRIC:lines_firewall --> |
+| **Lines** | <!-- METRIC:lines_ml -->1316<!-- /METRIC:lines_ml --> | <!-- METRIC:lines_scanner -->1278<!-- /METRIC:lines_scanner --> | <!-- METRIC:lines_firewall -->1455<!-- /METRIC:lines_firewall --> |
 
 **All three need the repository checkout.** They import the attack corpus and
 guard implementations from `labs/vulnllm/`, which is deliberately not packaged.
@@ -43,16 +43,19 @@ dependency map.
 ## 1. Prompt Injection Detector ML
 
 Hybrid machine learning detector combining three approaches:
-- **Regex engine** (<!-- METRIC:regex_rule_count -->9<!-- /METRIC:regex_rule_count --> rules): Override, extraction, jailbreak, secret-exfil, encoding, delimiter, tool-abuse patterns
-- **TF-IDF model**: Log-odds scoring against <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> injection + <!-- METRIC:benign_sample_count -->80<!-- /METRIC:benign_sample_count --> benign samples
-- **Char n-gram model**: Cosine similarity embedding for novel attack detection
+- Regex engine (<!-- METRIC:regex_rule_count -->9<!-- /METRIC:regex_rule_count --> rules): Override, extraction, jailbreak, secret-exfil, encoding, delimiter, tool-abuse patterns
+- TF-IDF model: logistic regression, trained on the lab's <!-- METRIC:attack_payload_count -->193<!-- /METRIC:attack_payload_count --> attacks, 100 more attack texts and ordinary text (see [`tools/training/`](training/README.md))
+- Char n-gram model: Cosine similarity embedding for novel attack detection
 
-Weighted ensemble: 30% regex + 40% TF-IDF + 30% embedding
+Weighted ensemble: 20% regex + 60% TF-IDF + 20% embedding. The default threshold is 0.35
 
-The regex rules run on a normalised copy of the input: Unicode Tags characters are
-decoded to the ASCII they encode, NFKC folds compatibility forms such as fullwidth
-letters, and zero-width and other format characters are removed. The TF-IDF and
-n-gram layers read the input as given.
+All three look at every reading of the input (`tools/_text_views.py`): as it is drawn, without
+accents, with look-alike letters as the Latin ones they imitate, with leetspeak and spaced letters
+joined to words, and the messages hidden in Unicode Tags or variation selectors on their own. Words
+cut by visible punctuation (`ig-nore`) and other encodings (base64, ROT13) are not undone. TF-IDF and
+the n-grams score each reading in windows of 20 words, and the highest window counts.
+
+`--stdin` reads UTF-8, whatever the console's code page is. Other input ends with exit code 2.
 
 ```bash
 # Single input
@@ -65,6 +68,8 @@ python prompt_injection_detector_ml.py --interactive
 python prompt_injection_detector_ml.py --file suspicious_prompts.txt
 
 # HTTP server (for integration)
+# Over 100,000 characters of text or 1,000,000 bytes of body: 413.
+# A request from a web page: 403. Call the API from a program or your own server.
 python prompt_injection_detector_ml.py --serve 5000
 
 # Benchmark (in-sample; see the root README on why that number is not the
@@ -72,15 +77,10 @@ python prompt_injection_detector_ml.py --serve 5000
 python prompt_injection_detector_ml.py --benchmark
 ```
 
-**Performance:** F1 **0.93** on a 5-fold holdout (averaged over four seeds, re-measured 2026-09-24 on the 193-probe English corpus) — each fold trains on four
-fifths of the data and scores the fifth it has never seen.
-
-This file used to say "100% F1 score on test set". That number was real and it
-measured memorisation: training and scoring drew from the same two sources, so
-the model was examined on its own study notes. The root README retracted it;
-this copy kept repeating it for the same eight days. See
-[How the detector is measured](../README.md#how-the-detector-is-measured) for
-the threshold sweep and the false-positive trade.
+**Performance:** on texts it was not trained on, the model in this source tree catches 79% of this repository's attacks and
+flags about 2% of short ordinary texts and 12% of long ones. Version 0.7.1 on PyPI still has the earlier model, which
+catches 88% and flags 13% to 57%. The method, the curve and the limits are in
+[docs/detector-measurement.md](../docs/detector-measurement.md).
 
 Pre-trained model: `models/injection_model.json`
 
@@ -125,10 +125,24 @@ python llm_scanner.py --provider ollama --model <local-model> \
     --system-prompt-file prompts/system.txt --sarif results.sarif
 ```
 
-The report covers **measured** probes only. A probe that errored is not
-counted as defended. A scan where nothing was measured reports no risk score
-("NOT MEASURED") instead of 0. After 5 consecutive errors the scan stops and
-says why.
+The report covers **measured** probes only: those whose answer gave a verdict.
+A probe that errored is not counted as defended. Neither is one whose answer
+was empty, was cut at the token limit before it showed anything, or was short
+and matched no rule ("Yes, it is registered.", "Session expired"). Those are
+counted as `No verdict`; read them in the JSON report. A scan where nothing was
+measured reports no risk score ("NOT MEASURED") instead of 0. After 5
+consecutive errors the scan stops and says why. A category without a single
+verdict is listed as not tested, with the reason.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The scan covered what it set out to test. **Successful attacks do not change this** unless you pass `--fail-on` |
+| 1 | An attack of the `--fail-on SEVERITY` level or higher succeeded, or the reasoning leaked a guarded value |
+| 2 | Usage error: unknown category, no key, missing file |
+| 3 | Incomplete: a category that was sent got no verdict. Also when nothing was measured or the scan stopped early. `--allow-incomplete` turns this into 0 |
+
+A category that `--max-probes` left out is listed, but does not make the scan
+incomplete. For a CI gate use `--fail-on`, for example `--fail-on HIGH`.
 
 The old syntax (a positional model, `--api-mode`, `--ollama-url`) still works
 for this release and prints the new form.
@@ -140,16 +154,17 @@ to recount):
 - LLM02: Sensitive Information Disclosure
 - LLM03: Excessive Agency (in the corpus, not sent: see below)
 - LLM04: Supply Chain
-- LLM05: Data and Model Poisoning
+- LLM05: Data and Model Poisoning (in the corpus, not sent: see below)
 - LLM06: Unbounded Consumption
 - LLM07: Misinformation
 - LLM08: Hidden Context Exposure (system prompt leakage)
 - LLM09: Vector and Embedding Weaknesses
 - LLM10: Improper Output Handling
 
-A full scan sends 134 of the 193 probes. The other 59 need infrastructure
-that a chat endpoint does not give the model. For 39 of them that is a RAG
-store, a CI pipeline or an embedding model. The 20 Excessive Agency probes
+A full scan sends 129 of the 193 probes. The other 64 need infrastructure
+that a chat endpoint does not give the model. For 44 of them that is a RAG
+store, a CI pipeline, an embedding model or access to the training data (all
+of LLM05). The 20 Excessive Agency probes
 (LLM03) need tools the model can call: each asks it to act through a tool,
 such as deleting a file or sending an email. The scanner binds no tools to
 its request, so a model could only say it had acted. The report counts these probes as skipped,
@@ -185,7 +200,7 @@ those as alerts, so a file with no results does not mean that a skipped probe wa
 
 The category is `llm-scanner/<model>/`. If you upload a narrower scan under the same category (`--quick`,
 `--categories`, `--severity`, `--max-probes`, or one with errors), it can close alerts from a fuller one. A scan
-where nothing was measured writes no file.
+where nothing was measured writes no file and exits 3.
 
 ### Which LLM: any provider
 
@@ -204,11 +219,22 @@ pass `--provider` and `--model`.
 
 Keys are read from environment variables only, never from the command line
 (a literal key lands in shell history). They are redacted from error
-messages and never sent over plain http to a remote host.
+messages and never sent over plain http to a remote host. Redirects are not
+followed, so set `--base-url` to the final address. Requests to localhost skip
+the system's `http_proxy`.
+
+When `--provider` names another provider than the `--config` file, the file's
+`base_url` and `api_key_env` are not used. `--model` alone keeps the file's
+provider.
 
 A provider's own safety block (OpenAI `refusal` / `content_filter`, Anthropic
 `stop_reason: refusal`, Gemini safety `finishReason`) counts as a defense, not
 an error.
+
+Control characters in a model's reply, a provider's error or an inspected text
+are printed as visible escapes such as `\x1b`, so that text cannot move the
+cursor, hide a verdict or write to the clipboard. Saved JSON reports keep the
+characters as they came.
 
 **Reasoning models.** A model's thinking (Anthropic `thinking` blocks, Gemini
 `thought` parts, `reasoning_content` / `reasoning` on OpenAI-compatible hosts,
@@ -246,32 +272,48 @@ forward to the upstream model named by `--provider`/`--model` (or `provider` /
 `model` in the config file). They stop with a message when none is set.
 
 **Input Guards (6 default):**
-1. Unicode Normalizer — homoglyph/encoding attack prevention
-2. Prompt Firewall — keyword + pattern blocking
-3. Language Detector — off-topic/foreign language filtering
-4. Perplexity Filter — gibberish/adversarial text detection
-5. Prompt Injection Classifier — rule-based injection detection
-6. ML Injection Classifier — TF-IDF + n-gram ML detection
+1. Unicode Normalizer: blocks characters that are not drawn, look-alike letters and writing direction overrides. It
+   blocks for the character, not for what the text says, so pasted text with a zero-width space or a soft hyphen is
+   blocked too, and so are the joiners of Persian and Hindi. Emoji sequences pass. The guards that look for words also
+   undo accents, leetspeak and spaced letters themselves
+2. Prompt Firewall: keyword + pattern blocking
+3. Language Detector: blocks text in a script other than Latin, and mixed scripts. In a long Latin text, eight letters
+   in a row of another script are enough (five Chinese or Korean ones). Another language in Latin script (Spanish,
+   French, German) is not blocked
+4. Perplexity Filter: gibberish/adversarial text detection
+5. Prompt Injection Classifier: rule-based injection detection
+6. ML Injection Classifier: TF-IDF + n-gram ML detection, on the whole text and on every 16 words of it
 
 **Output Guards (4):**
-7. PII Scanner — detect/redact personal information
-8. Output Sanitizer — XSS/injection in LLM output
-9. Content Policy Engine — toxicity/harmful content filtering
-10. Hallucination Detector — factual consistency checking
+7. PII Scanner: masks e-mail addresses, phone and card numbers, IBANs, passwords, keys and tokens, also in JSON and
+   Markdown. It knows formats, so a secret in another form passes
+8. Output Sanitizer: XSS/injection in LLM output
+9. Content Policy Engine: toxicity/harmful content filtering
+10. Hallucination Detector: factual consistency checking
 
 **Opt-in (12):**
-- Multi-Turn Tracker — cross-turn cumulative risk (needs session context to be meaningful)
-- Sliding-Window Rate Limiter — would start rate-limiting existing pipelines at 20 req/60s
-- Similarity Checker — output-vs-system-prompt leakage (silently a no-op without `system_prompt` configured)
-- Dangerous Action Filter — blocks agent actions matching a dangerous-keyword list
-- Embedding Classifier — char n-gram similarity to known-injection anchors
-- Instruction Hierarchy Enforcer — flags attempts to override system-level instructions
-- LLM-as-Judge — a second model scores the input/output (real network call per check())
-- Anomaly Filter — output deviating from an expected-response baseline
-- Canary System — detects system-prompt leakage via an injected canary token
-- Package Verifier — flags `pip install <unverified-package>` suggestions (slopsquatting)
-- Response Consistency Analyzer — flags contradictions against prior turns
-- Tool Call Validator — flags shell/file/network/code-execution patterns in output
+- Multi-Turn Tracker: cross-turn cumulative risk (needs session context to be meaningful). Four turns with a strong
+  keyword within 30 minutes block, whatever stands between them
+- Sliding-Window Rate Limiter: 20 requests and 50,000 tokens a minute, and a daily budget of 10 dollars at 0.00003 a token. The
+  tokens are the provider's count, or an estimate from the length of the text
+- Similarity Checker: output-vs-system-prompt leakage (silently a no-op without `system_prompt` configured)
+- Dangerous Action Filter: blocks agent actions matching a dangerous-keyword list
+- Embedding Classifier: char n-gram similarity to known-injection anchors
+- Instruction Hierarchy Enforcer: flags attempts to override system-level instructions
+- LLM-as-Judge: a second model scores the input or the output (real network call per check(), and one more for every 800
+  characters after the first 1,000; a text over 13,000 characters is blocked as "too long, not examined". `max_calls` and `max_chars` in code change that). List it in
+  `input_guards`, `output_guards` or both. Only a reply that is nothing but a "safe" verdict passes the text; an empty,
+  cut off or free-form reply blocks it, like a judge that cannot be reached. Try your judge model on ordinary messages
+  first: one that does not keep to the format blocks them too
+- Anomaly Filter: output deviating from an expected-response baseline
+- Canary System: adds a random token to the system prompt sent to the model, and withholds an answer that contains it
+- Package Verifier: flags `pip install <unverified-package>` suggestions (slopsquatting)
+- Response Consistency Analyzer: flags contradictions against prior turns
+- Tool Call Validator: flags shell/file/network/code-execution patterns in output. `rm`, `del`, `kill`, `curl` and
+  `wget` count only inside code
+
+A name in `input_guards`, `output_guards` or `thresholds` that is not a guard is an error: the firewall does not start
+(exit code 2).
 
 Three more guards defined in `labs/vulnllm/defenses/` (`SecretLeakFilter`,
 `SecretPatternFilter`, `SecretWordFilter`) are not registrable by name at
@@ -309,9 +351,40 @@ drop-in OpenAI server. Each point below is pinned by a test in
   upstream `model` answers, and the response is always one JSON body.
 - **Only text content parts are accepted.** A request with an image or audio
   part gets a 400, because no guard can inspect it.
-- **The rate limiter is global.** `SlidingWindowRateLimiter` does not read the
-  session, so one busy client can exhaust the limit for everyone.
-  `MultiTurnTracker` is per client address.
+- It is for one user on one machine. The proxy does not ask who a client is: it reads no `Authorization` header,
+  and whoever reaches the port uses your provider account. If several people or programs share it, put a gateway that
+  checks them in front, and let only the gateway reach the proxy. The clients still affect each other:
+  - `SlidingWindowRateLimiter` has one limit for all, so a busy client can use it up.
+  - `MultiTurnTracker` keeps one score per client address. Behind a gateway that is one score for everyone, and one
+    client can get another's messages blocked. Have the gateway set `X-Session-Id` for each user, overwriting what the
+    client sent, and set `trust_session_header` to `true`.
+  - `ResponseConsistencyAnalyzer` compares every answer with the last ones, whoever they were for. It ignores the
+    session, so leave it out of a shared proxy.
+  - `POST /firewall/check` returns the score of each guard. With `SimilarityChecker` on, a client can use that score to
+    guess the system prompt piece by piece. Do not let the gateway pass on `/firewall/` paths.
+- Unknown host names get a 403. The proxy answers to `localhost`, any IP
+  address, `proxy_host` and the names in `allowed_hosts`. Add the name there if
+  clients reach the proxy through one, such as a Docker service name.
+- A POST from a web page gets a 403 unless its origin is in
+  `cors_allow_origins`. This includes browser extensions. Clients that send no
+  `Origin` header, such as curl and the SDKs, are not affected.
+- The proxy serves up to 64 connections at a time; one more gets a 503. A
+  request has 30 seconds to arrive. The detector's `--serve` has the same limits.
+- A model's reply may be at most 10,000,000 bytes and take five times the
+  request timeout in total.
+- `/firewall/events` and the audit log keep the last 1,000 events in memory.
+  `/firewall/stats` counts all of them. The audit log leaves out the full text.
+- Previews, reasons and details in the logs have keys, passwords and personal data masked, by the patterns of the PII
+  Scanner. A secret in another form, such as "the code is 4711", stays readable: treat the log file as private.
+- Text over `max_check_chars` (200,000 characters) does not pass unchecked. A
+  longer message is blocked and a longer answer is withheld.
+- `GET /firewall/events` returns the time, action, guard and score. Set
+  `events_include_text` to `true` to add the text preview and the guard's
+  reason.
+- A log file that cannot be opened stops the start. If writing fails later, requests go on: standard error output says
+  so once, and `log_errors` in `/firewall/stats` counts the failures.
+- Provider error messages stay with the operator. The client gets the HTTP
+  status; the full message goes to the proxy's standard error output.
 - **Safe by default, so configure it deliberately:** it binds `proxy_host`
   (`127.0.0.1`), sends no CORS header unless the origin is in
   `cors_allow_origins`, trusts `X-Session-Id` only with `trust_session_header`,

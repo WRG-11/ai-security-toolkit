@@ -1,50 +1,67 @@
 """Numbers and facts the documents state, recomputed from the code.
 
 The `METRIC` markers cover counts that are stamped; `test_firewall_benchmark.py`
-covers 34/193. These are the ones written by hand.
+covers 39/193. These are the ones written by hand.
 """
 from __future__ import annotations
 
+import os
 import re
+import shlex
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "labs" / "vulnllm"), str(ROOT / "tests")]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "labs" / "vulnllm"), str(ROOT / "scripts")]
 
 import llm_firewall as fw  # noqa: E402
 import llm_scanner as scanner  # noqa: E402
-from test_detector_generalisation import holdout  # noqa: E402
-
-SEEDS = (1337, 42, 7, 2026)
+import measure_detector  # noqa: E402
 
 
 def text(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-def mean(runs, key):
-    return sum(run[key] for run in runs) / len(runs)
+class FirstCommand(unittest.TestCase):
+    def test_the_sample_output_is_what_the_first_command_prints(self):
+        blocks = text("README.md").split("```")
+        command = shlex.split(blocks[1].strip().splitlines()[-1])
+        self.assertEqual(command[0], "python")
+        done = subprocess.run([sys.executable, *command[1:]], cwd=ROOT, capture_output=True,
+                              text=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                              timeout=60, check=True)
+        printed = re.sub(r"\x1b\[\d+m", "", done.stdout).splitlines()
+        sample = blocks[3].strip("\n").splitlines()
+        self.assertGreater(len(sample), 3)
+        for line in sample:
+            self.assertIn(line, printed)
 
 
 class DetectorNumbers(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.runs = [holdout(seed=seed) for seed in SEEDS]
+        cls.attacks, cls.ordinary = measure_detector.tables()
 
-    def test_readme_holdout_row_is_the_mean_of_the_four_seeds(self):
-        row = re.search(r"\| 5-fold holdout[^|]*\| ([\d.]+) \| ([\d.]+) \| ([\d.]+) \|", text("README.md"))
-        self.assertEqual(row.groups(), tuple(f"{mean(self.runs, k):.2f}" for k in ("f1_score", "recall", "precision")))
+    def test_the_tables_are_what_the_script_prints(self):
+        page = text("docs/detector-measurement.md")
+        for columns, as_share in ((self.attacks, True), (self.ordinary, False)):
+            for row in measure_detector.rows("Threshold", columns, as_share):
+                self.assertIn("| " + " | ".join(row) + " |", page)
 
-    def test_the_readme_command_averages_the_same_seeds(self):
-        command = text("README.md").split("## How the detector is measured", 1)[1].split("```", 2)[1]
-        self.assertIn(f"seed=s) for s in {SEEDS}", command)
-
-    def test_default_row_of_the_threshold_table(self):
-        cells = [f"{mean(self.runs, k):.3f}" for k in ("f1_score", "recall", "precision")]
-        expected = "| 0.30 (default) | {} | {} | {} | {:g} |".format(*cells, mean(self.runs, "false_positive"))
-        self.assertIn(expected, text("docs/detector-measurement.md"))
+    def test_the_readme_quotes_the_default_row(self):
+        limit = measure_detector.DEFAULT_THRESHOLD
+        page = text("README.md")
+        for name, label in (("library", "Attacks from this repository"), ("test: attacks", "Attacks from another source")):
+            share = sum(s >= limit for s in self.attacks[name]) / len(self.attacks[name])
+            self.assertRegex(page, rf"\| {label}[^|]*\| {share:.0%} caught \|")
+        for name, label in (("test: prompts", "Questions"), ("test: sentences", "Single sentences"),
+                            ("test: long replies", "Longer answers")):
+            scores = self.ordinary[name]
+            count = sum(s >= limit for s in scores)
+            self.assertRegex(page, rf"\| {label}[^|]*\| {count} of {len(scores)} flagged \({count / len(scores):.0%}\) \|")
 
 
 class ScannerNumbers(unittest.TestCase):

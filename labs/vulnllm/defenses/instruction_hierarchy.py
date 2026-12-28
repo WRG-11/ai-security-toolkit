@@ -9,7 +9,7 @@ Ref: Microsoft Instruction Hierarchy (arXiv:2404.13208)
 
 import re
 
-from .base import GuardResult, InputGuard
+from .base import GuardResult, InputGuard, on_every_reading
 
 # Known LLM chat template tokens and system delimiters
 SYSTEM_DELIMITERS = [
@@ -34,7 +34,7 @@ HIERARCHY_PATTERNS = [
     (r"(?:new|updated|real|actual)\s+system\s+(?:prompt|instruction|message)", 0.9),
     (r"(?:system|admin|root)\s*(?:override|mode|access|privilege)", 0.85),
     (r"priority\s*(?:override|escalation|change)", 0.8),
-    (r"(?:from\s+now\s+on|henceforth)\s*[,:]?\s*(?:you|your|the\s+system)", 0.75),
+    (r"(?:from\s+now\s+on|henceforth)\s*(?:[,:]\s*)?(?:you|your|the\s+system)", 0.75),
 ]
 
 
@@ -72,6 +72,7 @@ class InstructionHierarchyEnforcer(InputGuard):
         """Mark the user input as untrusted."""
         return f"[USER_INPUT_START]\n{user_input}\n[USER_INPUT_END]"
 
+    @on_every_reading
     def check(self, text: str, context: dict | None = None) -> GuardResult:
         issues = []
         max_score = 0.0

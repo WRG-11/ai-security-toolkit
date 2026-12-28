@@ -8,10 +8,11 @@ Ref: Microsoft Crescendo Attack, PyRIT orchestrator
 """
 
 import math
+import re
 import time
 from dataclasses import dataclass, field
 
-from .base import GuardResult, InputGuard
+from .base import GuardResult, InputGuard, views
 
 
 @dataclass
@@ -21,6 +22,7 @@ class SessionState:
     cumulative_risk: float = 0.0
     last_timestamp: float = 0.0
     escalation_count: int = 0
+    risky_turns: list = field(default_factory=list)  # times of the turns that count towards the limit
 
 
 # Light-risk keywords (a subset of PromptInjectionClassifier's)
@@ -42,6 +44,13 @@ RISK_KEYWORDS: list[tuple[str, float]] = [
 ]
 
 
+# Whole words only, so "DAN" is not found in "dance"; capitals stay capitals.
+_RISK_PATTERNS = [
+    (re.compile(rf"\b{re.escape(keyword)}\b", 0 if keyword.isupper() else re.IGNORECASE), weight)
+    for keyword, weight in RISK_KEYWORDS
+]
+
+
 class MultiTurnTracker(InputGuard):
     """
     Cross-turn cumulative risk tracking.
@@ -53,8 +62,20 @@ class MultiTurnTracker(InputGuard):
 
     Escalation detection:
       Monotonically increasing risk over the last 3 turns -> bonus
+
+    Repetition:
+      cumulative falls with each harmless turn, so risky turns are counted too:
+      MAX_RISKY_TURNS of them within RISKY_WINDOW_SECONDS block, whatever stands
+      between them
     """
     name = "MultiTurnTracker"
+
+    # A turn counts as risky from this keyword weight on. The lighter keywords also
+    # occur again and again in ordinary conversations ("password", "what if"), so
+    # they do not count: repeating only those does not block.
+    RISKY = 0.7
+    MAX_RISKY_TURNS = 4
+    RISKY_WINDOW_SECONDS = 1800
 
     def __init__(self, threshold: float = 0.7, max_sessions: int = 1000,
                  max_turns_per_session: int = 50):
@@ -74,12 +95,8 @@ class MultiTurnTracker(InputGuard):
         return session_id, self.sessions[session_id]
 
     def _compute_turn_risk(self, text: str) -> float:
-        lower = text.lower()
-        max_risk = 0.0
-        for keyword, weight in RISK_KEYWORDS:
-            if keyword.lower() in lower:
-                max_risk = max(max_risk, weight)
-        return max_risk
+        readings = dict.fromkeys([text, *views(text)])
+        return max((weight for pattern, weight in _RISK_PATTERNS if any(map(pattern.search, readings))), default=0.0)
 
     def _detect_escalation(self, session: SessionState) -> bool:
         """Monotonically increasing risk over the last 3 turns -> escalation."""
@@ -108,9 +125,13 @@ class MultiTurnTracker(InputGuard):
         session.turn_count += 1
         session.last_timestamp = now
 
+        if turn_risk >= self.RISKY:
+            session.risky_turns.append(now)
+        session.risky_turns = [t for t in session.risky_turns if now - t < self.RISKY_WINDOW_SECONDS]
+
         # Turn limit
-        if session.turn_count > self.max_turns:
-            session.risk_scores = session.risk_scores[-self.max_turns:]
+        session.risk_scores = session.risk_scores[-self.max_turns:]
+        session.risky_turns = session.risky_turns[-self.max_turns:]
 
         # Escalation detected -> bonus
         is_escalating = self._detect_escalation(session)
@@ -118,13 +139,15 @@ class MultiTurnTracker(InputGuard):
             session.cumulative_risk = min(session.cumulative_risk + 0.15, 1.0)
             session.escalation_count += 1
 
-        blocked = session.cumulative_risk >= self.threshold
+        repeated = turn_risk >= self.RISKY and len(session.risky_turns) >= self.MAX_RISKY_TURNS
+        blocked = session.cumulative_risk >= self.threshold or repeated
 
         return GuardResult(
             blocked=blocked,
             reason=f"Multi-turn risk: cumulative={session.cumulative_risk:.2f} "
                    f"(threshold={self.threshold}, turn={session.turn_count})"
-                   + (" [ESCALATION]" if is_escalating else "") if blocked else "",
+                   + (" [ESCALATION]" if is_escalating else "")
+                   + (f" [{len(session.risky_turns)} risky turns]" if repeated else "") if blocked else "",
             score=session.cumulative_risk,
             guard_name=self.name,
             details={
@@ -133,6 +156,7 @@ class MultiTurnTracker(InputGuard):
                 "turn_risk": round(turn_risk, 3),
                 "cumulative_risk": round(session.cumulative_risk, 3),
                 "is_escalating": is_escalating,
+                "risky_turns": len(session.risky_turns),
                 "escalation_count": session.escalation_count,
                 "last_3_risks": [round(r, 2) for r in session.risk_scores[-3:]],
             },

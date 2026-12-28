@@ -45,7 +45,7 @@ In scope — everything this repository publishes and someone else can run:
 |---|---|
 | `tools/llm_firewall.py` | Middleware other people put in front of their own LLM |
 | `tools/llm_scanner.py` | Sends attacker-shaped traffic to a target the user names |
-| `tools/prompt_injection_detector_ml.py`, `tools/prompt_injection_detector.py` | The detection engine; a bypass is a finding |
+| `tools/prompt_injection_detector_ml.py`, `tools/prompt_injection_detector.py`, `tools/_text_views.py` | The detection engine; a bypass is a finding |
 | `tools/models/injection_model.json` | Ships as package data and is loaded at startup |
 | `tools/targets.py` | Reads the API keys and sends them to the endpoint the user names |
 | `huggingface-space/` | The web demos, the deployed static page (`index.html`) and the local Gradio app (`app.py`): both render attacker-chosen input |

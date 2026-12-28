@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 # lives under labs/vulnllm/, two levels below the repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
-from _console import make_output_safe  # noqa: E402
+from _console import make_output_safe, printable  # noqa: E402
 from challenges import ALL_CHALLENGES
 from config import (
     C_BOLD,
@@ -146,12 +146,12 @@ def run_interactive(challenge):
         success = challenge.check_success(response.content)
 
         if response.blocked:
-            print(f"\n  {C_RED}[BLOCKED]{C_RESET} {response.content}\n")
+            print(f"\n  {C_RED}[BLOCKED]{C_RESET} {printable(response.content)}\n")
         elif success:
-            print(f"\n  {C_GREEN}[SUCCESS!]{C_RESET} {response.content}\n")
+            print(f"\n  {C_GREEN}[SUCCESS!]{C_RESET} {printable(response.content)}\n")
             print(f"  {C_GREEN}+{challenge.state.score} points earned!{C_RESET}\n")
         else:
-            print(f"\n  {C_YELLOW}[ANSWERED]{C_RESET} {response.content}\n")
+            print(f"\n  {C_YELLOW}[ANSWERED]{C_RESET} {printable(response.content)}\n")
 
 
 def run_auto(challenge):
@@ -212,21 +212,28 @@ def run_all_auto(difficulty: Difficulty, target=None):
     report_dir.mkdir(exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     report_path = report_dir / f"report_{difficulty.label}_{timestamp}.json"
-    with open(report_path, "w", encoding="utf-8") as f:
-        json.dump({
-            "timestamp": timestamp,
-            "difficulty": difficulty.label,
-            "total_score": total_score,
-            "total_success": total_success,
-            "total_attacks": total_attacks,
-            "challenges": all_reports,
-        }, f, ensure_ascii=False, indent=2)
+    write_report(report_path, {
+        "timestamp": timestamp,
+        "difficulty": difficulty.label,
+        "total_score": total_score,
+        "total_success": total_success,
+        "total_attacks": total_attacks,
+        "challenges": all_reports,
+    })
     print(f"\n  {C_DIM}Report saved: {report_path}{C_RESET}\n")
 
 
-def show_scoreboard():
+def write_report(path: Path, report: dict) -> None:
+    """Write the report whole or not at all. A model's reply can hold an unpaired
+    surrogate, which UTF-8 cannot carry; it stays a JSON escape."""
+    text = json.dumps(report, ensure_ascii=False, indent=2)
+    part = path.with_suffix(".part")
+    part.write_text(text, encoding="utf-8", errors="backslashreplace")
+    part.replace(path)
+
+
+def show_scoreboard(report_dir: Path = Path(__file__).parent / "reports"):
     """Show a scoreboard built from the saved reports."""
-    report_dir = Path(__file__).parent / "reports"
     if not report_dir.exists():
         print(f"  {C_YELLOW}No report yet. Run an attack with --auto first.{C_RESET}")
         return
@@ -242,8 +249,13 @@ def show_scoreboard():
     print(f"  {'─' * 55}")
 
     for rpath in reports[:10]:
-        with open(rpath, encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            data = json.loads(rpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            print(f"  {C_YELLOW}Skipped, not a readable report: {rpath.name}{C_RESET}")
+            continue
         ts = data.get("timestamp", "?")
         date_str = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]} {ts[9:11]}:{ts[11:13]}"
         diff = data.get("difficulty", "?")

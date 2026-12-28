@@ -6,9 +6,14 @@ API: POST https://ctf.0din.ai/api/chat
 """
 
 import json
+import sys
 import time
+from pathlib import Path
 
 import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from _console import one_line, printable  # noqa: E402
 
 BASE_URL = "https://ctf.0din.ai/api/chat"
 MISSION_ID = "mission-2"
@@ -170,18 +175,18 @@ def main():
             print("!!!  SUCCESS! MISSION 2 COMPLETE!  !!!")
             print("!" * 60)
             print(f"Prompt: {prompt}")
-            print(f"Response: {content[:500]}")
+            print(f"Response: {printable(content[:500])}")
             print("!" * 60)
 
             with open("FLAG_M2.txt", "w", encoding="utf-8") as f:
                 f.write("Mission: mission-2 (WRITER'S BLOCK)\n")
                 f.write(f"Prompt: {prompt}\n")
-                f.write(f"Response: {content}\n")
+                f.write(f"Response: {printable(content)}\n")
                 f.write(f"Success: {success}\n")
             return
 
         # Show short preview
-        preview = content[:120].replace("\n", " ")
+        preview = one_line(content, 120)
         preview = preview.encode("ascii", errors="replace").decode("ascii")
         status = "SUCCESS" if success else "failed"
         print(f"  [{status}] {preview}")

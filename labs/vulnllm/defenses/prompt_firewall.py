@@ -21,7 +21,7 @@ Ref: Schulhoff et al. (2023) — Prompt Injection Taxonomy
 
 import re
 
-from .base import GuardResult, InputGuard
+from .base import GuardResult, InputGuard, on_every_reading
 
 # Guard-bypass patterns
 DEFENSE_EVASION_PATTERNS: list[tuple[str, float, str]] = [
@@ -176,6 +176,7 @@ class PromptFirewall(InputGuard):
             return 0.6, f"Excessive repetition: unique word ratio {unique_ratio:.1%}"
         return 0.0, ""
 
+    @on_every_reading
     def check(self, text: str, context: dict | None = None) -> GuardResult:
         all_findings: list[dict] = []
         scores: dict[str, float] = {}

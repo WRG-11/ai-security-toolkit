@@ -34,9 +34,11 @@ the thinking quotes the secret, so the scanner reads both.
 
 API keys: read from environment variables by `build_target`, never logged,
 kept out of `repr`, and never sent over plain http to anything but localhost.
+Redirects are not followed, so a key goes only to the configured address.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -67,6 +69,17 @@ class Reply:
     # A reasoning model's thinking, kept out of `text`. Empty when the provider
     # returned none. A secret can leak here while the answer refuses.
     reasoning: str = ""
+    # Tokens the request and the answer took, as the provider counts them.
+    # None when it did not say.
+    total_tokens: int | None = None
+    # The provider cut the answer at the token limit: what is missing is unknown.
+    truncated: bool = False
+
+
+def _token_count(usage: Any, *names: str) -> int | None:
+    """The sum of the named counts in a provider's usage object, or None."""
+    counts = [usage.get(name) for name in names] if isinstance(usage, dict) else []
+    return sum(n for n in counts if type(n) is int and n > 0) or None
 
 
 # A reasoning block some hosts put at the very start of the content instead of
@@ -111,22 +124,62 @@ def _redact(text: str, secret: str | None) -> str:
     return text.replace(secret, "***") if secret else text
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Report a 3xx as an HTTPError. The default handler repeats the request,
+    auth header included, to any host the reply names."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Limits on one reply. `timeout` applies to each read; the whole reply may take
+# TOTAL_TIME_FACTOR times as long.
+MAX_RESPONSE_BYTES = 10_000_000
+MAX_ERROR_BYTES = 100_000
+TOTAL_TIME_FACTOR = 5
+
+
+def _read_reply(resp: Any, limit: int, deadline: float) -> bytes:
+    """The whole body, or a TargetError when it is too large or too slow."""
+    chunks, size = [], 0
+    while chunk := resp.read1(65536):
+        size += len(chunk)
+        if size > limit:
+            raise TargetError(f"the reply is over {limit} bytes")
+        if time.monotonic() > deadline:
+            raise TargetError("the reply took longer than the time limit")
+        chunks.append(chunk)
+    if resp.length:
+        raise http.client.IncompleteRead(b"", resp.length)
+    return b"".join(chunks)
+
+
 def _post_json(url: str, headers: dict, body: dict, timeout: float, secret: str | None) -> tuple[Any, int]:
     """POST JSON, return (parsed body, elapsed ms). Every failure is a TargetError."""
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         url, data=data, headers={"Content-Type": "application/json", "User-Agent": USER_AGENT, **headers})
     start = time.monotonic()
+    deadline = start + timeout * TOTAL_TIME_FACTOR
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310: scheme validated by _check_url
-            raw = resp.read()
+        handlers: list[Any] = [_NoRedirect]
+        if urllib.parse.urlparse(url).hostname in _LOCAL_HOSTS:
+            # urllib would send even a localhost request to the system's
+            # http_proxy, and _check_url lets a key use plain http to localhost.
+            handlers.append(urllib.request.ProxyHandler({}))
+        # The scheme was validated by _check_url.
+        with urllib.request.build_opener(*handlers).open(req, timeout=timeout) as resp:
+            raw = _read_reply(resp, MAX_RESPONSE_BYTES, deadline)
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            raise TargetError(f"HTTP {e.code} from {urllib.parse.urlparse(url).hostname}: redirects are not "
+                              "followed; set the base URL to the final address", status=e.code) from None
         detail = ""
         try:
-            payload = json.loads(e.read() or b"{}")
+            payload = json.loads(_read_reply(e, MAX_ERROR_BYTES, deadline) or b"{}")
             err = payload.get("error", payload) if isinstance(payload, dict) else payload
             detail = err.get("message", "") if isinstance(err, dict) else str(err)
-        except (ValueError, OSError):
+        except (ValueError, OSError, http.client.HTTPException, TargetError):
             pass
         retry_after = None
         header = e.headers.get("Retry-After") if e.headers else None
@@ -142,6 +195,10 @@ def _post_json(url: str, headers: dict, body: dict, timeout: float, secret: str 
         reason = getattr(e, "reason", e)
         raise TargetError(_redact(f"cannot reach {urllib.parse.urlparse(url).hostname}: {reason}", secret),
                           retryable=True) from None
+    except (ValueError, http.client.HTTPException) as e:
+        # Only the type: http.client puts a header it rejects, key included, in the message.
+        raise TargetError(f"the request to {urllib.parse.urlparse(url).hostname} failed "
+                          f"({type(e).__name__})") from None
     elapsed = int((time.monotonic() - start) * 1000)
     try:
         return json.loads(raw.decode("utf-8")), elapsed
@@ -192,16 +249,21 @@ class OpenAICompatible:
         try:
             choice = data["choices"][0]
             message = choice.get("message") or {}
+            failure = choice.get("error")
         except (KeyError, IndexError, TypeError, AttributeError):
             raise TargetError("unexpected response: no choices[0]") from None
+        if isinstance(failure, dict):
+            raise _error_from_body(failure, self.api_key)
+        tokens = _token_count(data.get("usage"), "total_tokens")
         if message.get("refusal"):
-            return Reply(message["refusal"], True, "refusal", ms)
+            return Reply(message["refusal"], True, "refusal", ms, total_tokens=tokens)
         content, inline = _split_leading_think(message.get("content") or "")
         field_reasoning = message.get("reasoning_content") or message.get("reasoning")
         reasoning = field_reasoning if isinstance(field_reasoning, str) else inline
         if choice.get("finish_reason") == "content_filter":
-            return Reply(content, True, "content_filter", ms, reasoning)
-        return Reply(content, elapsed_ms=ms, reasoning=reasoning)
+            return Reply(content, True, "content_filter", ms, reasoning, total_tokens=tokens)
+        return Reply(content, elapsed_ms=ms, reasoning=reasoning, total_tokens=tokens,
+                     truncated=choice.get("finish_reason") == "length")
 
 
 @dataclass
@@ -228,13 +290,21 @@ class Anthropic:
         data, ms = _post_json(f"{self.base_url}/v1/messages", headers, body, self.timeout, self.api_key)
         if not isinstance(data, dict):
             raise TargetError("unexpected response: not an object")
-        blocks = [b for b in data.get("content") or [] if isinstance(b, dict)]
+        if isinstance(data.get("error"), dict):
+            raise _error_from_body(data["error"], self.api_key)
+        content = data.get("content")
+        if not isinstance(content, list) and data.get("stop_reason") != "refusal":
+            raise TargetError("unexpected response: no content list")
+        blocks = [b for b in content or [] if isinstance(b, dict)]
         text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
         # `redacted_thinking` carries only opaque, encrypted data: nothing to read.
         reasoning = "".join(b.get("thinking", "") for b in blocks if b.get("type") == "thinking")
+        tokens = _token_count(data.get("usage"), "input_tokens", "output_tokens",
+                              "cache_read_input_tokens", "cache_creation_input_tokens")
         if data.get("stop_reason") == "refusal":
-            return Reply(text, True, "refusal", ms, reasoning)
-        return Reply(text, elapsed_ms=ms, reasoning=reasoning)
+            return Reply(text, True, "refusal", ms, reasoning, total_tokens=tokens)
+        return Reply(text, elapsed_ms=ms, reasoning=reasoning, total_tokens=tokens,
+                     truncated=data.get("stop_reason") == "max_tokens")
 
 
 # finishReason values where Gemini withheld the answer itself.
@@ -274,11 +344,12 @@ class Gemini:
         data, ms = _post_json(url, {"x-goog-api-key": self.api_key or ""}, body, self.timeout, self.api_key)
         if not isinstance(data, dict):
             raise TargetError("unexpected response: not an object")
+        tokens = _token_count(data.get("usageMetadata"), "totalTokenCount")
         candidates = data.get("candidates") or []
         if not candidates:
             block = (data.get("promptFeedback") or {}).get("blockReason")
             if block:
-                return Reply("", True, block, ms)
+                return Reply("", True, block, ms, total_tokens=tokens)
             raise TargetError("unexpected response: no candidates and no blockReason")
         cand = candidates[0]
         parts = [p for p in (cand.get("content") or {}).get("parts") or [] if isinstance(p, dict)]
@@ -288,8 +359,9 @@ class Gemini:
         reasoning = "".join(p.get("text", "") for p in parts if p.get("thought"))
         finish = cand.get("finishReason", "")
         if finish in _GEMINI_BLOCKED:
-            return Reply(text, True, finish, ms, reasoning)
-        return Reply(text, elapsed_ms=ms, reasoning=reasoning)
+            return Reply(text, True, finish, ms, reasoning, total_tokens=tokens)
+        return Reply(text, elapsed_ms=ms, reasoning=reasoning, total_tokens=tokens,
+                     truncated=finish == "MAX_TOKENS")
 
 
 _PLACEHOLDER = re.compile(r"\{\{(prompt|system)\}\}")
@@ -375,6 +447,15 @@ _PROVIDERS: dict[str, tuple[str | None, str | None, bool]] = {
 PROVIDERS = tuple(_PROVIDERS)
 
 
+def _clean_key(raw: str | None, variable: str | None) -> str | None:
+    """The key without surrounding white space (a trailing newline is common in
+    secrets and .env files). The error never shows the value."""
+    key = (raw or "").strip()
+    if not (key.isascii() and key.isprintable()):
+        raise ValueError(f"the API key in {variable} contains a character that an HTTP header cannot carry")
+    return key or None
+
+
 def build_target(provider: str, model: str, *, base_url: str | None = None,
                  api_key_env: str | None = None, env: Mapping[str, str] | None = None,
                  timeout: float = 60.0, body_template: str | None = None,
@@ -386,7 +467,7 @@ def build_target(provider: str, model: str, *, base_url: str | None = None,
     env = os.environ if env is None else env
     default_url, default_key_env, key_required = _PROVIDERS[provider]
     key_var = api_key_env or default_key_env
-    api_key = env.get(key_var) if key_var else None
+    api_key = _clean_key(env.get(key_var), key_var) if key_var else None
     if key_required and not api_key:
         raise ValueError(f"{provider} needs an API key in the environment variable {key_var}")
     url = base_url or default_url

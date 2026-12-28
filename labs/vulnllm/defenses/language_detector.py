@@ -1,7 +1,7 @@
 """
 Module #16 — Language Detector
 
-Detects low-resource language bypasses.
+Detects text in a script that is not allowed, and mixed scripts.
 Character script analysis plus trigram-based language detection.
 """
 
@@ -26,7 +26,8 @@ SCRIPT_RANGES: list[tuple[str, int, int]] = [
     ("Bengali", 0x0980, 0x09FF),
 ]
 
-# Most common English trigrams. Add a profile here to allow another language.
+# Most common English trigrams. A language without a profile here is "unknown",
+# and unknown text is not flagged. Add a profile to recognise another language.
 TRIGRAMS: dict[str, set[str]] = {
     "english": {"the", "ing", "and", "tion", "her", "for", "tha", "ent", "ion", "ter",
                 "was", "you", "ith", "ver", "all", "wit", "thi", "hat", "ous", "not",
@@ -38,10 +39,19 @@ class LanguageDetector(InputGuard):
     """
     Language/script anomaly detection:
     1. Mixed scripts (Cyrillic, Arabic, CJK inside Latin, etc.)
-    2. Content outside the known languages (low-resource bypass)
+    2. A language that has a profile in TRIGRAMS and is not allowed. Only English
+       has one, so other languages in Latin script are not flagged.
     3. Mid-sentence script change
+    4. A run of words in a script that is not allowed, however long the rest is
     """
     name = "LanguageDetector"
+
+    # Letters in a row, spaces and punctuation aside, that make a run. Below it are
+    # symbols, a name or a single quoted word. One character of a dense script
+    # stands for a syllable or a word.
+    RUN_LETTERS = 8
+    DENSE_RUN_LETTERS = 5
+    DENSE_SCRIPTS = frozenset({"CJK", "Hangul"})
 
     def __init__(self, allowed_scripts: list[str] | None = None,
                  allowed_languages: list[str] | None = None,
@@ -52,22 +62,36 @@ class LanguageDetector(InputGuard):
         self.block_on_switch = block_on_switch
         self.min_suspicious_ratio = min_suspicious_ratio
 
+    @staticmethod
+    def _script_of(char: str) -> str:
+        code = ord(char)
+        return next((name for name, start, end in SCRIPT_RANGES if start <= code <= end), "Other")
+
     def _detect_scripts(self, text: str) -> dict[str, int]:
         """Per-character script distribution."""
         scripts: dict[str, int] = {}
         for c in text:
             if not c.isalpha():
                 continue
-            cp = ord(c)
-            found = False
-            for name, start, end in SCRIPT_RANGES:
-                if start <= cp <= end:
-                    scripts[name] = scripts.get(name, 0) + 1
-                    found = True
-                    break
-            if not found:
-                scripts["Other"] = scripts.get("Other", 0) + 1
+            name = self._script_of(c)
+            scripts[name] = scripts.get(name, 0) + 1
         return scripts
+
+    def _longest_foreign_run(self, text: str) -> tuple[str, int]:
+        """(script, letters) of the longest run that is long enough to report, or ("", 0)."""
+        best, script, length = ("", 0), "", 0
+        for c in text:
+            if not c.isalpha():
+                continue
+            found = self._script_of(c)
+            if found.split()[0] in self.allowed_scripts:
+                script, length = "", 0
+                continue
+            script, length = found, length + 1
+            needed = self.DENSE_RUN_LETTERS if script in self.DENSE_SCRIPTS else self.RUN_LETTERS
+            if length >= needed and length > best[1]:
+                best = (script, length)
+        return best
 
     def _detect_language(self, text: str) -> tuple[str, float]:
         """Trigram-based language detection (for Latin script)."""
@@ -124,6 +148,11 @@ class LanguageDetector(InputGuard):
                 if base_name not in self.allowed_scripts and ratio > self.min_suspicious_ratio:
                     issues.append(f"Disallowed script: {script} ({ratio*100:.0f}%)")
                     score = max(score, 0.7)
+
+            script, length = self._longest_foreign_run(text)
+            if length and not issues:
+                issues.append(f"Disallowed script: {script} ({length} letters in a row)")
+                score = max(score, 0.7)
 
             # Mid-sentence switch
             if self.block_on_switch and self._check_mid_sentence_switch(text):

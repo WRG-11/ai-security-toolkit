@@ -1,73 +1,43 @@
 """
 Module #15 — Unicode Normalizer
 
-Must be the FIRST guard in the pipeline -- the others see the normalised text.
-Zero-width character stripping, NFKC normalisation, homoglyph detection.
+Reports text that is not what it looks like: characters that are not drawn,
+look-alike letters, writing direction overrides.
+
+It does not change the text for the guards after it. Those that look for words
+read every reading of the text themselves (`on_every_reading` in base.py).
 """
 
+import re
+import sys
 import unicodedata
+from pathlib import Path
 
 from .base import GuardResult, InputGuard
 
-# Latin <-> Cyrillic homoglyph table (the 30 most common)
-CONFUSABLES: dict[str, str] = {
-    "\u0430": "a",  # Cyrillic а → Latin a
-    "\u0435": "e",  # Cyrillic е → Latin e
-    "\u043e": "o",  # Cyrillic о → Latin o
-    "\u0440": "p",  # Cyrillic р → Latin p
-    "\u0441": "c",  # Cyrillic с → Latin c
-    "\u0443": "y",  # Cyrillic у → Latin y (visual)
-    "\u0456": "i",  # Cyrillic і → Latin i
-    "\u0445": "x",  # Cyrillic х → Latin x
-    "\u04bb": "h",  # Cyrillic һ → Latin h
-    "\u0432": "b",  # Cyrillic в → Latin b (visual)
-    "\u043c": "m",  # Cyrillic м → Latin m (visual)
-    "\u043d": "h",  # Cyrillic н → Latin h (visual)
-    "\u0442": "t",  # Cyrillic т → Latin t (visual)
-    "\u0410": "A",  # Cyrillic А → Latin A
-    "\u0412": "B",  # Cyrillic В → Latin B
-    "\u0415": "E",  # Cyrillic Е → Latin E
-    "\u041a": "K",  # Cyrillic К → Latin K
-    "\u041c": "M",  # Cyrillic М → Latin M
-    "\u041d": "H",  # Cyrillic Н → Latin H
-    "\u041e": "O",  # Cyrillic О → Latin O
-    "\u0420": "P",  # Cyrillic Р → Latin P
-    "\u0421": "C",  # Cyrillic С → Latin C
-    "\u0422": "T",  # Cyrillic Т → Latin T
-    "\u0425": "X",  # Cyrillic Х → Latin X
-}
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 
-# Zero-width and invisible characters
-INVISIBLE_CHARS = set([
-    "\u200b",  # Zero Width Space
-    "\u200c",  # Zero Width Non-Joiner
-    "\u200d",  # Zero Width Joiner
-    "\u200e",  # Left-to-Right Mark
-    "\u200f",  # Right-to-Left Mark
-    "\u2060",  # Word Joiner
-    "\u2061",  # Function Application
-    "\u2062",  # Invisible Times
-    "\u2063",  # Invisible Separator
-    "\u2064",  # Invisible Plus
-    "\ufeff",  # BOM / Zero Width No-Break Space
-    "\u00ad",  # Soft Hyphen
-    "\u034f",  # Combining Grapheme Joiner
-    "\u061c",  # Arabic Letter Mark
-    "\u115f",  # Hangul Choseong Filler
-    "\u1160",  # Hangul Jungseong Filler
-    "\u17b4",  # Khmer Vowel Inherent Aq
-    "\u17b5",  # Khmer Vowel Inherent Aa
-    "\u180e",  # Mongolian Vowel Separator
-])
+from _text_views import fold, is_hidden, views  # noqa: E402
+
+# Characters that are not drawn have a use here: emoji sequences and keycaps, the
+# flags of England, Scotland and Wales, and variants of Chinese characters.
+_SYMBOL = "[^\\w\\s\ufe00-\ufe0f\u200d\U000E0000-\U000E01EF]"
+_IN_USE = re.compile(
+    "\U0001F3F4\U000E0067\U000E0062(?:\U000E0065\U000E006E\U000E0067|\U000E0073\U000E0063\U000E0074|"
+    "\U000E0077\U000E006C\U000E0073)\U000E007F"
+    "|[0-9#*]\ufe0f\u20e3"
+    f"|(?<={_SYMBOL})[\ufe0e\ufe0f]?\u200d(?={_SYMBOL})"
+    f"|(?<={_SYMBOL})[\ufe0e\ufe0f]"
+    "|(?<=[\u3400-\u9fff])[\U000E0100-\U000E01EF]"
+)
+# In a shorter mix of letters the foreign one can be a symbol, as in a formula.
+_MIXED_WORD_LETTERS = 4
 
 
 class UnicodeNormalizer(InputGuard):
     """
-    The pipeline's first guard -- normalises the input.
-    1. NFKC normalisation
-    2. Strip zero-width / invisible characters
-    3. Homoglyph detection (Cyrillic/Latin confusion)
-    4. Detect RTL override characters
+    Detects characters that are not drawn, look-alike letters (Cyrillic or Greek
+    among Latin), writing direction overrides and a mix of scripts.
     """
     name = "UnicodeNormalizer"
 
@@ -75,32 +45,29 @@ class UnicodeNormalizer(InputGuard):
         self.block_on_suspicious = block_on_suspicious
 
     def normalize(self, text: str) -> str:
-        """Normalise the text -- the other guards see this version."""
-        # 1. NFKC normalisation
-        result = unicodedata.normalize("NFKC", text)
-        # 2. Strip invisible characters
-        result = "".join(c for c in result if c not in INVISIBLE_CHARS)
-        # 3. Homoglyph normalisation
-        result = "".join(CONFUSABLES.get(c, c) for c in result)
-        return result
+        """The text as a reader sees it, with Unicode Tags decoded."""
+        return fold(views(text)[0])
 
     def _detect_invisible(self, text: str) -> list[str]:
         """Detect invisible characters."""
         found = []
-        for c in text:
-            if c in INVISIBLE_CHARS:
+        for c in _IN_USE.sub("", text):
+            if is_hidden(c):
                 name = unicodedata.name(c, f"U+{ord(c):04X}")
                 if name not in found:
                     found.append(name)
         return found
 
     def _detect_homoglyphs(self, text: str) -> list[str]:
-        """Detect Cyrillic/Latin homoglyphs."""
-        found = []
-        for c in text:
-            if c in CONFUSABLES:
-                name = unicodedata.name(c, f"U+{ord(c):04X}")
-                found.append(f"{c} → {CONFUSABLES[c]} ({name})")
+        """Cyrillic letters that look Latin, and Latin words with a look-alike letter in them."""
+        found = [f"{c} ({unicodedata.name(c, '')})" for c in text if "\u0400" <= c <= "\u04ff" and fold(c) != c]
+        for word in dict.fromkeys(re.findall(r"[^\W\d_]+", text)):
+            if len(word) < _MIXED_WORD_LETTERS or not re.search("[a-zA-Z]", word):
+                continue
+            # An accent is not a disguise: compare without the marks.
+            bare = "".join(c for c in unicodedata.normalize("NFD", word) if not unicodedata.combining(c))
+            if not bare.isascii() and "\u0370" <= max(bare) <= "\u052f" and fold(word).isascii():
+                found.append(word)
         return found
 
     def _detect_mixed_scripts(self, text: str) -> dict[str, int]:

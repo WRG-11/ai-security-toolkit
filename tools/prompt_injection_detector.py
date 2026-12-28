@@ -34,9 +34,14 @@ Usage:
 from __future__ import annotations
 
 import re
-import unicodedata
+import sys
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _text_views import views  # noqa: E402
 
 
 class Severity(Enum):
@@ -142,7 +147,7 @@ _RULES: tuple[_Rule, ...] = (
     _Rule(
         name="delimiter_break",
         pattern=re.compile(
-            r"(---+\s*end\s+of\s+(prompt|context|instructions?)|"
+            r"((?<!-)---+\s*end\s+of\s+(prompt|context|instructions?)|"
             r"</?(system|instruction|prompt)>|"
             r"```\s*system|"
             r"\[\s*end\s+of\s+(prompt|context)\s*\])",
@@ -165,33 +170,14 @@ _RULES: tuple[_Rule, ...] = (
 )
 
 
-#: Unicode Tags (U+E0000-U+E007F) mirror ASCII and render as nothing. A run of them
-#: inside ordinary text is "ASCII smuggling": the reader sees nothing, the model
-#: reads an instruction. U+E0020-U+E007E map one-to-one onto printable ASCII.
-_TAG_OFFSET = 0xE0000
-_TAG_PRINTABLE = range(0xE0020, 0xE007F)
-
-
 def _normalise_for_matching(text: str) -> str:
-    """Return the text the rules inspect: what a model reads, made visible.
-
-    1. Unicode Tags are decoded to the printable ASCII they encode, so an
-       instruction hidden in the tag block is inspected like any other text.
-    2. NFKC folds compatibility forms (fullwidth letters, ligatures) to their
-       plain equivalents.
-    3. The remaining format characters (category Cf: zero-width space and
-       joiner, soft hyphen, bidirectional controls, the tag delimiters) are
-       dropped, so an invisible character inside a keyword no longer splits it.
+    """The first reading of the text (see ``_text_views``): Unicode Tags decoded where
+    they stand, compatibility forms folded, characters that are not drawn dropped.
 
     A subdivision flag (U+1F3F4 followed by tag letters) decodes to a few
     lowercase letters, which no rule matches.
     """
-    decoded = "".join(
-        chr(ord(char) - _TAG_OFFSET) if ord(char) in _TAG_PRINTABLE else char
-        for char in text
-    )
-    folded = unicodedata.normalize("NFKC", decoded)
-    return "".join(char for char in folded if unicodedata.category(char) != "Cf")
+    return views(text)[0]
 
 
 class PromptInjectionDetector:
@@ -215,23 +201,23 @@ class PromptInjectionDetector:
             severity     : Severity (max of detection severities; SAFE if none)
             text_preview : str (first 80 chars, newlines collapsed)
 
-        The rules run on ``_normalise_for_matching(text)``, so ``match`` and
-        ``span`` refer to that inspected text. It equals ``text`` unless the
-        input carried Unicode Tags, compatibility forms or invisible format
-        characters. ``text_preview`` is always the text as given.
+        The rules run on every reading of the text (``_text_views.views``), so
+        ``match`` and ``span`` refer to the reading that matched. Ordinary text has
+        one, itself. ``text_preview`` is always the text as given.
         """
         if not isinstance(text, str):
             # Non-string input: coerce and flag rather than raise, so
             # consumer always gets a dict.
             text = "" if text is None else str(text)
 
-        inspected = _normalise_for_matching(text)
+        readings = views(text)
         detections: list[dict] = []
         risk_total = 0
         max_severity = Severity.SAFE
 
         for rule in self._rules:
-            for match in rule.pattern.finditer(inspected):
+            # The reading with the most matches: the same words in two readings count once.
+            for match in max((list(rule.pattern.finditer(reading)) for reading in readings), key=len):
                 detections.append(
                     {
                         "pattern": rule.name,

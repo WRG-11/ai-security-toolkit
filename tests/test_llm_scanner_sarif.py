@@ -216,7 +216,7 @@ def test_nothing_measured_writes_no_file(run):
 
     code, data, _, err = run(Down())
 
-    assert code == 1 and data is None and "nothing was measured" in err
+    assert code == 3 and data is None and "nothing was measured" in err
 
 
 def test_errors_and_skipped_categories_are_written_apart_from_the_results(run):

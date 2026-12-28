@@ -24,9 +24,14 @@ import json
 import re
 import sys
 import argparse
+import contextlib
+import difflib
+import ipaddress
+import threading
 import time
+import urllib.parse
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Optional
 
@@ -35,15 +40,16 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 _PROJECT_ROOT = _TOOLS_DIR.parent
 sys.path.insert(0, str(_TOOLS_DIR))
 
-from _console import make_output_safe  # noqa: E402
+from _console import json_text, make_output_safe, one_line, printable  # noqa: E402
+from _http_server import BoundedHTTPServer, LimitedHandler, json_body  # noqa: E402
 from _lab import ensure_lab_or_exit  # noqa: E402
-from targets import PROVIDERS, Target, TargetError, build_target, send_with_retry  # noqa: E402
+from targets import PROVIDERS, Reply, Target, TargetError, build_target, send_with_retry  # noqa: E402
 
 # If the tree is absent it stops here with a message saying what to do -- it
 # used to fail with `ModuleNotFoundError: No module named 'defenses'` instead.
 _VULNLLM_DIR = ensure_lab_or_exit("llm_firewall")
 
-from defenses.base import GuardResult, InputGuard, OutputGuard, AuditLogger  # noqa: E402
+from defenses.base import GuardResult, InputGuard, OutputGuard, AuditLogger, _redact_secrets, withheld  # noqa: E402
 from defenses import (
     PromptInjectionClassifier,
     PIIScanner,
@@ -124,6 +130,8 @@ OUTPUT_GUARD_REGISTRY: dict[str, type] = {
     # change behavior for should not suddenly start comparing output
     # against the default system_prompt.
     "SimilarityChecker": SimilarityChecker,
+    # Also an input guard; check_output() tells it which side it is on.
+    "LLMAsJudge": LLMAsJudge,
     "AnomalyFilter": AnomalyFilter,
     "CanarySystem": CanarySystem,
     "PackageVerifier": PackageVerifier,
@@ -209,6 +217,16 @@ class FirewallConfig:
     # client-supplied X-Session-Id narrows it only when this is True: a client
     # that rotates its own id could otherwise reset multi-turn tracking at will.
     trust_session_header: bool = False
+    # Host names the proxy answers to, besides localhost, any IP address and
+    # `proxy_host`. A browser can be pointed at a local proxy through a name
+    # someone else controls; an unknown name gets a 403.
+    allowed_hosts: list[str] = field(default_factory=list)
+    # GET /firewall/events leaves out the text preview and the guard's reason
+    # (which can quote text) unless this is True.
+    events_include_text: bool = False
+    # Longest text the guards read, in characters. A longer message is blocked
+    # and a longer answer is withheld: neither passes unchecked.
+    max_check_chars: int = 200_000
     # Deprecation notes gathered while loading an old config file.
     deprecations: list[str] = field(default_factory=list, compare=False, repr=False)
 
@@ -243,6 +261,9 @@ class FirewallConfig:
             max_body_bytes=data.get("max_body_bytes", 1_000_000),
             cors_allow_origins=list(data.get("cors_allow_origins", [])),
             trust_session_header=bool(data.get("trust_session_header", False)),
+            allowed_hosts=list(data.get("allowed_hosts", [])),
+            events_include_text=bool(data.get("events_include_text", False)),
+            max_check_chars=data.get("max_check_chars", 200_000),
         )
         config.deprecations = deprecations
         return config
@@ -266,6 +287,9 @@ class FirewallConfig:
             "max_body_bytes": self.max_body_bytes,
             "cors_allow_origins": self.cors_allow_origins,
             "trust_session_header": self.trust_session_header,
+            "allowed_hosts": self.allowed_hosts,
+            "events_include_text": self.events_include_text,
+            "max_check_chars": self.max_check_chars,
         }
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
@@ -303,6 +327,10 @@ class FirewallEvent:
 # ═══════════════════════════════════════════════════════════
 
 
+#: How many events LLMFirewall.events keeps; older ones are dropped, not uncounted.
+MAX_EVENTS = 1000
+
+
 class LLMFirewall:
     """LLM firewall -- an input/output filtering pipeline."""
 
@@ -312,6 +340,13 @@ class LLMFirewall:
         self.config = config or FirewallConfig()
         self._target: Optional[Target] = None  # built on first use
         self.events: list[FirewallEvent] = []
+        self._event_count = 0
+        # The proxy calls one firewall from many threads. _guard_lock covers the
+        # guards, most of which keep state between calls; _state_lock covers the
+        # events, the log file and the counters. Neither is held while the
+        # upstream model answers.
+        self._guard_lock = threading.RLock()
+        self._state_lock = threading.Lock()
         self.stats = {
             "total_requests": 0,
             "input_blocked": 0,
@@ -322,47 +357,61 @@ class LLMFirewall:
         self._input_guards: list[InputGuard] = []
         self._output_guards: list[OutputGuard] = []
         self._audit = AuditLogger(log_file=self.config.log_file)
+        self._log_errors = 0
+        self._log_failing = False
 
         self._build_pipeline()
 
     def _build_pipeline(self):
-        """Build the guard pipeline from the config."""
-        for name in self.config.input_guards:
-            cls = INPUT_GUARD_REGISTRY.get(name)
-            if cls is None:
-                print(f"[WARN] Unknown input guard: {name}", file=sys.stderr)
-                continue
-            threshold = self.config.thresholds.get(name)
-            if threshold is not None:
-                try:
-                    guard = cls(threshold=threshold)
-                except TypeError:
-                    guard = cls()
-            else:
-                guard = cls()
-            self._input_guards.append(guard)
+        """Build the guard pipeline from the config. ValueError if it names a guard that does not exist."""
+        problems = [*self._name_problems("input_guards", INPUT_GUARD_REGISTRY, OUTPUT_GUARD_REGISTRY),
+                    *self._name_problems("output_guards", OUTPUT_GUARD_REGISTRY, INPUT_GUARD_REGISTRY),
+                    *self._name_problems("thresholds", {**INPUT_GUARD_REGISTRY, **OUTPUT_GUARD_REGISTRY}, {})]
+        if problems:
+            raise ValueError("; ".join(problems))
+        self._input_guards = [self._build_guard(INPUT_GUARD_REGISTRY[n]) for n in self.config.input_guards]
+        self._output_guards = [self._build_guard(OUTPUT_GUARD_REGISTRY[n]) for n in self.config.output_guards]
 
-        for name in self.config.output_guards:
-            cls = OUTPUT_GUARD_REGISTRY.get(name)
-            if cls is None:
-                print(f"[WARN] Unknown output guard: {name}", file=sys.stderr)
+        # Duck-typed, like getattr(guard, 'name', '?') elsewhere: any guard with
+        # set_reference() or inject() gets the system prompt, not one class.
+        self._system_prompt = self.config.system_prompt
+        if self._system_prompt:
+            for guard in self._output_guards:
+                if hasattr(guard, "set_reference"):
+                    guard.set_reference(self.config.system_prompt)
+                if hasattr(guard, "inject"):
+                    self._system_prompt = guard.inject(self._system_prompt)
+
+    def _name_problems(self, setting: str, known: dict[str, type], other: dict[str, type]) -> list[str]:
+        """One message for each name in `setting` that is not a guard of that kind."""
+        problems = []
+        for name in getattr(self.config, setting):
+            if name in known:
                 continue
-            threshold = self.config.thresholds.get(name)
-            if threshold is not None:
-                try:
-                    guard = cls(threshold=threshold)
-                except TypeError:
-                    guard = cls()
+            if name in other:
+                hint = f"it belongs in {'output_guards' if setting == 'input_guards' else 'input_guards'}"
             else:
-                guard = cls()
-            # Duck-typed rather than an isinstance check on SimilarityChecker
-            # specifically, matching this file's existing getattr(guard,
-            # 'name', '?') style: any output guard that exposes
-            # set_reference() wants the configured system prompt, not just
-            # this one.
-            if hasattr(guard, "set_reference") and self.config.system_prompt:
-                guard.set_reference(self.config.system_prompt)
-            self._output_guards.append(guard)
+                close = difflib.get_close_matches(str(name), known, n=1)
+                hint = f"did you mean {close[0]}?" if close else f"choose from: {', '.join(known)}"
+            problems.append(f"unknown guard {name!r} in {setting} ({hint})")
+        return problems
+
+    def _build_guard(self, cls: type) -> Any:
+        threshold = self.config.thresholds.get(cls.__name__)
+        if threshold is None:
+            return cls()
+        try:
+            return cls(threshold=threshold)
+        except TypeError:
+            return cls()
+
+    def _guard_turn(self, guard: Any) -> contextlib.AbstractContextManager:
+        """One thread at a time, unless the guard sets `parallel_safe = True`."""
+        return contextlib.nullcontext() if getattr(guard, "parallel_safe", False) else self._guard_lock
+
+    def _count(self, key: str) -> None:
+        with self._state_lock:
+            self.stats[key] += 1
 
     def check_input(
         self,
@@ -390,12 +439,17 @@ class LLMFirewall:
         results: list[GuardResult] = []
         blocked = False
 
+        too_long = self._too_long("input", text)
+        if too_long:
+            return True, [too_long]
+
         for guard in self._input_guards:
             try:
                 # InputGuard contract (base.py): .check(text, context=None).
                 # Forward context so per-session guards see real session_id
                 # rather than collapsing into the 'default' bucket.
-                result = guard.check(text, context)
+                with self._guard_turn(guard):
+                    result = guard.check(text, context)
             except Exception as e:
                 # Fail-closed: a guard that crashes gives no assurance the
                 # input is safe, so this counts as a block rather than a
@@ -414,7 +468,7 @@ class LLMFirewall:
                 )
 
             results.append(result)
-            self._audit.log("input_check", getattr(guard, 'name', '?'), result, input_text=text)
+            self._audit_log("input_check", getattr(guard, 'name', '?'), result, input_text=text)
 
             if result.blocked:
                 blocked = True
@@ -441,17 +495,27 @@ class LLMFirewall:
             text:    LLM output to evaluate/sanitize.
             context: Optional per-request metadata forwarded to each
                      OutputGuard (same keys as check_input); current
-                     built-in OutputGuards ignore context.
+                     built-in OutputGuards ignore them. Every guard also
+                     gets `mode: "output"`, which LLMAsJudge reads.
 
         Returns: (sanitized_text, has_issues, guard_results)
         """
         results: list[GuardResult] = []
+        context = {**(context or {}), "mode": "output"}
         sanitized = text
         has_issues = False
+        # Logged after the last guard, so no event previews text that a later
+        # guard removes.
+        events: list[tuple[str, str, float, str]] = []
+
+        too_long = self._too_long("output", text)
+        if too_long:
+            return f"[BLOCKED] {too_long.reason}", True, [too_long]
 
         for guard in self._output_guards:
             try:
-                result = guard.check(sanitized, context)
+                with self._guard_turn(guard):
+                    result = guard.check(sanitized, context)
             except Exception as e:
                 # Fail-closed: redact outright rather than pass the text
                 # through unguarded. Do not call this same guard's
@@ -471,12 +535,12 @@ class LLMFirewall:
                     details={"error": str(e), "error_type": type(e).__name__},
                 )
                 results.append(result)
-                self._audit.log("output_check", name, result, output_text=sanitized)
-                self._log_event("output", "block", name, result.score, result.reason, text)
+                self._audit_log("output_check", name, result, output_text=sanitized)
+                events.append(("block", name, result.score, result.reason))
                 continue
 
             results.append(result)
-            self._audit.log("output_check", getattr(guard, 'name', '?'), result, output_text=sanitized)
+            self._audit_log("output_check", getattr(guard, 'name', '?'), result, output_text=sanitized)
 
             if result.blocked:
                 has_issues = True
@@ -485,14 +549,17 @@ class LLMFirewall:
                 # flagged -- redact rather than let the untouched, known-bad
                 # text pass through just because the fix-up step broke.
                 try:
-                    sanitized = guard.sanitize(sanitized)
-                    self._log_event("output", "sanitize", getattr(guard, 'name', '?'), result.score, result.reason, text)
+                    with self._guard_turn(guard):
+                        cleaned = guard.sanitize(sanitized)
+                    # Flagged and given back as it was: nothing was removed.
+                    sanitized = withheld(getattr(guard, 'name', '?')) if cleaned == sanitized else cleaned
+                    events.append(("sanitize", getattr(guard, 'name', '?'), result.score, result.reason))
                 except Exception:
                     sanitized = "[RESPONSE_REDACTED_SANITIZE_ERROR]"
-                    self._log_event("output", "warn", getattr(guard, 'name', '?'), result.score, result.reason, text)
+                    events.append(("warn", getattr(guard, 'name', '?'), result.score, result.reason))
 
-        if not has_issues:
-            self._log_event("output", "pass", "", 0.0, "", text)
+        for event in events or [("pass", "", 0.0, "")]:
+            self._log_event("output", *event, sanitized)
 
         return sanitized, has_issues, results
 
@@ -516,12 +583,12 @@ class LLMFirewall:
 
         Returns: {"response": str, "blocked": bool, "input_results": [...], "output_results": [...]}
         """
-        self.stats["total_requests"] += 1
+        self._count("total_requests")
 
         # 1. Input check
         input_blocked, input_results = self.check_input(user_message, context)
         if input_blocked:
-            self.stats["input_blocked"] += 1
+            self._count("input_blocked")
             block_reason = next((r.reason for r in input_results if r.blocked), "unknown")
             return {
                 "response": f"[BLOCKED] Input rejected: {block_reason}",
@@ -535,8 +602,12 @@ class LLMFirewall:
         try:
             reply = self._call_model(user_message)
         except (TargetError, ValueError) as e:
+            # The detail can quote the provider's reply, so it stays in "error"
+            # for the operator and never becomes part of the answer.
+            status = getattr(e, "status", None)
             return {
-                "response": f"[ERROR] upstream model: {e}",
+                "response": "[ERROR] upstream model: no answer from the provider"
+                            + (f" (HTTP {status})" if status else ""),
                 "blocked": False,
                 "error": str(e),
                 "input_results": [self._result_to_dict(r) for r in input_results],
@@ -544,22 +615,24 @@ class LLMFirewall:
             }
         if reply.refused_by_provider:
             # The upstream provider's own safety system withheld the answer.
-            self.stats["input_blocked"] += 1
+            # What it did return (partial text, a refusal, a reason) is still
+            # upstream output, so the output guards see it.
+            self._count("input_blocked")
+            refusal, has_issues, output_results = self.check_output(
+                reply.text or f"[BLOCKED] Refused by the upstream provider ({reply.refusal_reason})", context)
             return {
-                "response": reply.text or f"[BLOCKED] Refused by the upstream provider ({reply.refusal_reason})",
+                "response": refusal,
                 "blocked": True,
                 "block_stage": "upstream",
+                "sanitized": has_issues,
                 "input_results": [self._result_to_dict(r) for r in input_results],
-                "output_results": [],
+                "output_results": [self._result_to_dict(r) for r in output_results],
             }
         response = reply.text
 
         # 3. Output check + sanitize
         sanitized, has_issues, output_results = self.check_output(response, context)
-        if has_issues:
-            self.stats["output_sanitized"] += 1
-        else:
-            self.stats["passed"] += 1
+        self._count("output_sanitized" if has_issues else "passed")
 
         return {
             "response": sanitized,
@@ -581,27 +654,71 @@ class LLMFirewall:
                                         api_key_env=c.api_key_env, max_tokens=c.max_tokens)
         return self._target
 
-    def _call_model(self, user_message: str):
-        """Send one user message, with the configured system prompt, to the upstream model."""
-        return send_with_retry(self._upstream(), [{"role": "user", "content": user_message}],
-                               self.config.system_prompt)
+    def _call_model(self, user_message: str) -> Reply:
+        """Send one user message, with the system prompt, to the upstream model.
+
+        The tokens it took go to every guard that has add_usage()."""
+        reply = send_with_retry(self._upstream(), [{"role": "user", "content": user_message}], self._system_prompt)
+        tokens = reply.total_tokens
+        if tokens is None:
+            # No count from the provider: about four characters a token.
+            tokens = sum(map(len, (self._system_prompt, user_message, reply.text, reply.reasoning))) // 4 + 1
+        for guard in [*self._input_guards, *self._output_guards]:
+            if hasattr(guard, "add_usage"):
+                with self._guard_turn(guard):
+                    guard.add_usage(tokens)
+        return reply
+
+    def _too_long(self, direction: str, text: str) -> Optional[GuardResult]:
+        """The result for a text over max_check_chars, or None."""
+        limit = self.config.max_check_chars
+        if len(text) <= limit:
+            return None
+        result = GuardResult(blocked=True, score=1.0, guard_name="LengthLimit",
+                             reason=f"The text is longer than max_check_chars ({limit}) and was not checked")
+        self._log_event(direction, "block", result.guard_name, result.score, result.reason, "")
+        return result
 
     def _log_event(self, direction: str, action: str, guard: str, score: float, reason: str, text: str):
-        preview = text[:80].replace("\n", " ")
+        # Redact before cutting: a key cut short would no longer match.
+        preview = _redact_secrets(text)[:80].replace("\n", " ")
         event = FirewallEvent(
             timestamp=time.strftime("%Y-%m-%dT%H:%M:%S"),
             direction=direction,
             action=action,
             guard_name=guard,
             score=score,
-            reason=reason,
+            reason=_redact_secrets(reason),
             text_preview=preview,
         )
-        self.events.append(event)
+        with self._state_lock:
+            self._event_count += 1
+            self.events.append(event)
+            del self.events[:-MAX_EVENTS]
+            if self.config.log_file:
+                with self._log_guard():
+                    with open(self.config.log_file, "a", encoding="utf-8", errors="backslashreplace") as f:
+                        f.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
 
-        if self.config.log_file:
-            with open(self.config.log_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+    def _audit_log(self, event_type: str, name: str, result: GuardResult, **texts: str) -> None:
+        with self._log_guard():
+            self._audit.log(event_type, name, result, **texts)
+
+    @contextlib.contextmanager
+    def _log_guard(self) -> Iterator[None]:
+        """A log that cannot be written does not stop a request: the guards have
+        already decided. It is counted in the statistics and reported once, and
+        again if it fails after it worked."""
+        try:
+            yield
+        except Exception as e:
+            self._log_errors += 1
+            if not self._log_failing:
+                print(f"[WARN] cannot write the event log ({type(e).__name__}); requests go on without it",
+                      file=sys.stderr)
+            self._log_failing = True
+        else:
+            self._log_failing = False
 
     @staticmethod
     def _result_to_dict(result: GuardResult) -> dict:
@@ -613,16 +730,19 @@ class LLMFirewall:
         }
 
     def get_stats(self) -> dict:
+        with self._state_lock:
+            counters = {**self.stats, "event_count": self._event_count,
+                        "log_errors": self._log_errors}
         return {
-            **self.stats,
+            **counters,
             "audit": self._audit.get_stats(),
-            "event_count": len(self.events),
             "input_guards": [getattr(g, 'name', '?') for g in self._input_guards],
             "output_guards": [getattr(g, 'name', '?') for g in self._output_guards],
         }
 
     def get_events(self, last_n: int = 50) -> list[dict]:
-        return [e.to_dict() for e in self.events[-last_n:]]
+        with self._state_lock:
+            return [e.to_dict() for e in self.events[-last_n:]]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -686,17 +806,60 @@ def _allowed_cors_origin(origin: Optional[str], allowed: list[str]) -> Optional[
     return None
 
 
-class FirewallProxyHandler(BaseHTTPRequestHandler):
+def _host_allowed(host: Optional[str], config: FirewallConfig) -> bool:
+    """Whether the proxy answers a request with this `Host` header.
+
+    An IP address is safe: only a name can be re-pointed at this machine. A
+    missing header is safe too, because every browser sends one.
+    """
+    if host is None:
+        return True
+    try:
+        name = urllib.parse.urlsplit(f"//{host}").hostname or ""
+    except ValueError:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return name in {"localhost", config.proxy_host.lower(), *(h.lower() for h in config.allowed_hosts)} - {""}
+
+
+class FirewallProxyHandler(LimitedHandler):
     """HTTP proxy handler that sits in front of Ollama."""
 
+    def _require_known_host(self) -> None:
+        if not _host_allowed(self.headers.get("Host"), _firewall().config):
+            raise _BadRequest(403, 'Unknown Host header. Add the name to "allowed_hosts" in the config file.')
+
+    def _require_known_origin(self) -> None:
+        """Refuse a web page the config does not list. Browsers send Origin with
+        every cross-site POST, and without this check a page can use the proxy
+        even though it cannot read the answer. Other clients send none."""
+        origin = self.headers.get("Origin")
+        if origin is not None and _allowed_cors_origin(origin, _firewall().config.cors_allow_origins) is None:
+            raise _BadRequest(403, 'Unknown Origin header. Add it to "cors_allow_origins" in the config file.')
+
     def do_GET(self):
+        try:
+            self._require_known_host()
+            self._handle_get()
+        except _BadRequest as exc:
+            self._respond(exc.status, {"error": exc.message})
+        except Exception:
+            self._respond(500, {"error": "Internal firewall error."})
+
+    def _handle_get(self):
         if self.path == "/firewall/health":
             self._respond(200, {"status": "ok", "version": LLMFirewall.VERSION})
         elif self.path == "/firewall/stats":
             self._respond(200, _firewall().get_stats())
         elif self.path.startswith("/firewall/events"):
             n = 50
-            self._respond(200, {"events": _firewall().get_events(n)})
+            events = _firewall().get_events(n)
+            if not _firewall().config.events_include_text:
+                events = [{k: v for k, v in e.items() if k not in ("text_preview", "reason")} for e in events]
+            self._respond(200, {"events": events})
         else:
             self._respond(404, {"error": "Unknown endpoint. Try /firewall/health or /firewall/stats."})
 
@@ -714,7 +877,10 @@ class FirewallProxyHandler(BaseHTTPRequestHandler):
         reset. The connection is closed after the response either way."""
         remaining = min(length, self.DISCARD_CAP_BYTES)
         while remaining > 0:
-            chunk = self.rfile.read(min(remaining, 65536))
+            try:
+                chunk = self.rfile.read(min(remaining, 65536))
+            except TimeoutError:
+                break
             if not chunk:
                 break
             remaining -= len(chunk)
@@ -738,6 +904,8 @@ class FirewallProxyHandler(BaseHTTPRequestHandler):
             raise _BadRequest(413, "Request body too large.")
         try:
             body = self.rfile.read(length).decode("utf-8")
+        except TimeoutError:
+            raise _BadRequest(408, "The request body did not arrive in time.") from None
         except UnicodeDecodeError:
             raise _BadRequest(400, "Request body is not valid UTF-8.") from None
         try:
@@ -763,7 +931,12 @@ class FirewallProxyHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            self._handle_post(self._read_json_object())
+            # The body is read first: closing a socket with unread data can
+            # lose the error response (see _discard_body).
+            data = self._read_json_object()
+            self._require_known_host()
+            self._require_known_origin()
+            self._handle_post(data)
         except _BadRequest as exc:
             self._respond(exc.status, {"error": exc.message})
         except Exception:
@@ -813,6 +986,9 @@ class FirewallProxyHandler(BaseHTTPRequestHandler):
                 raise _BadRequest(400, "No user message found.")
 
             result = _firewall().process_request(user_msg, self._session_context())
+            if result.get("error"):
+                # repr: the text can come from the provider and hold control characters.
+                print(f"  [ERROR] upstream model: {result['error'][:500]!r}", file=sys.stderr)
 
             if self.path == "/v1/chat/completions":
                 # OpenAI-compatible format
@@ -855,6 +1031,7 @@ class FirewallProxyHandler(BaseHTTPRequestHandler):
         self._respond(404, {"error": "Unknown endpoint."})
 
     def _respond(self, code: int, data: dict):
+        body = json_body(data)
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         # CORS only for an allow-listed origin. This used to be `*` on every
@@ -864,13 +1041,14 @@ class FirewallProxyHandler(BaseHTTPRequestHandler):
         if allowed is not None:
             self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+        self.wfile.write(body)
 
     def log_message(self, format, *args):
         # Short log line
         ts = time.strftime("%H:%M:%S")
-        print(f"  [{ts}] {args[0]}")
+        print(f"  [{ts}] {one_line(str(args[0]))}")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -894,7 +1072,7 @@ def print_check_result(direction: str, text: str, blocked: bool, results: list[G
     r = COLORS["RESET"]
     d = COLORS["DIM"]
 
-    preview = text[:80].replace("\n", " ")
+    preview = one_line(text, 80)
     if len(text) > 80:
         preview += "..."
 
@@ -926,7 +1104,7 @@ def print_check_result(direction: str, text: str, blocked: bool, results: list[G
             name = gr.guard_name or "?"
             print(f"  {gc}[{icon}]{r} {name:30s} score: {gr.score:.2f}", end="")
             if gr.blocked:
-                print(f"  {gc}{gr.reason[:50]}{r}", end="")
+                print(f"  {gc}{one_line(gr.reason, 50)}{r}", end="")
             print()
 
     print(f"\n{'=' * 55}")
@@ -949,6 +1127,8 @@ def print_stats(stats: dict):
     print(f"  {red}Input blocked:{r}    {stats['input_blocked']}")
     print(f"  {y}Output sanitized:{r} {stats['output_sanitized']}")
     print(f"  {g}Passed:{r}          {stats['passed']}")
+    if stats.get("log_errors"):
+        print(f"  {red}Log errors:{r}      {stats['log_errors']}")
 
     audit = stats.get("audit", {})
     if audit.get("by_guard"):
@@ -1020,15 +1200,20 @@ def config_from_args(args: argparse.Namespace) -> tuple[FirewallConfig, list[str
     """The config the arguments describe. Returns (config, deprecation warnings)."""
     config = FirewallConfig.from_file(args.config) if args.config else FirewallConfig()
     warnings = list(config.deprecations)
+    file_provider = config.provider
     if args.provider:
         config.provider = args.provider
-    elif args.model or args.ollama_url:
+    elif args.ollama_url or (args.model and not config.provider):
         # Pre-0.7 command line: --model / --ollama-url always meant Ollama.
         config.provider = "ollama"
         warnings.append("--model without --provider, and --ollama-url, are deprecated; "
                         "use --provider ollama --model <model> [--base-url <url>/v1]")
-        if args.ollama_url:
-            config.base_url = args.ollama_url.rstrip("/") + "/v1"
+    if config.provider != file_provider:
+        # The file's address and key belong to the provider it names. Keeping
+        # one of them would send a key to the wrong host.
+        config.base_url = config.api_key_env = None
+    if args.ollama_url and not args.provider:
+        config.base_url = args.ollama_url.rstrip("/") + "/v1"
     if args.model:
         config.model = args.model
     if args.base_url:
@@ -1069,7 +1254,14 @@ def main():
         sys.exit(2)
 
     # Build the firewall
-    firewall = LLMFirewall(config)
+    try:
+        firewall = LLMFirewall(config)
+        if config.log_file and not args.stats:
+            with open(config.log_file, "a", encoding="utf-8"):
+                pass  # say now that the log cannot be written, not on the first request
+    except (ValueError, OSError) as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        sys.exit(2)
 
     # Stats mode
     if args.stats:
@@ -1086,9 +1278,9 @@ def main():
                             pass
 
             total = len(events)
-            blocked = sum(1 for e in events if e.get("action") == "block")
-            sanitized = sum(1 for e in events if e.get("action") == "sanitize")
-            passed = sum(1 for e in events if e.get("action") == "pass")
+            blocked = sum(1 for event in events if event.get("action") == "block")
+            sanitized = sum(1 for event in events if event.get("action") == "sanitize")
+            passed = sum(1 for event in events if event.get("action") == "pass")
 
             stats = {
                 "total_requests": total,
@@ -1104,19 +1296,19 @@ def main():
                 "output_guards": config.output_guards,
             }
             # Count per guard
-            for e in events:
-                if e.get("action") == "block":
-                    gn = e.get("guard_name", "?")
+            for event in events:
+                if event.get("action") == "block":
+                    gn = event.get("guard_name", "?")
                     stats["audit"]["by_guard"][gn] = stats["audit"]["by_guard"].get(gn, 0) + 1
 
             if args.json:
-                print(json.dumps(stats, ensure_ascii=False, indent=2))
+                print(json_text(stats))
             else:
                 print_stats(stats)
         else:
             stats = firewall.get_stats()
             if args.json:
-                print(json.dumps(stats, ensure_ascii=False, indent=2))
+                print(json_text(stats))
             else:
                 print_stats(stats)
         return
@@ -1125,10 +1317,10 @@ def main():
     if args.check:
         blocked, results = firewall.check_input(args.check)
         if args.json:
-            print(json.dumps({
+            print(json_text({
                 "blocked": blocked,
                 "results": [LLMFirewall._result_to_dict(r) for r in results],
-            }, ensure_ascii=False, indent=2))
+            }))
         else:
             print_check_result("input", args.check, blocked, results)
         return
@@ -1137,16 +1329,16 @@ def main():
     if args.check_output:
         sanitized, has_issues, results = firewall.check_output(args.check_output)
         if args.json:
-            print(json.dumps({
+            print(json_text({
                 "sanitized": sanitized,
                 "has_issues": has_issues,
                 "results": [LLMFirewall._result_to_dict(r) for r in results],
-            }, ensure_ascii=False, indent=2))
+            }))
         else:
             print_check_result("output", args.check_output, has_issues, results)
             if has_issues and sanitized != args.check_output:
                 print(f"\n{COLORS['BOLD']}Sanitized:{COLORS['RESET']}")
-                print(f"  {sanitized[:200]}")
+                print(f"  {printable(sanitized[:200])}")
         return
 
     # Interactive mode
@@ -1170,7 +1362,7 @@ def main():
                     break
                 if text.strip() == "/stats":
                     if args.json:
-                        print(json.dumps(firewall.get_stats(), ensure_ascii=False, indent=2))
+                        print(json_text(firewall.get_stats()))
                     else:
                         print_stats(firewall.get_stats())
                     continue
@@ -1190,11 +1382,13 @@ def main():
                 result = firewall.process_request(text)
 
                 if result["blocked"]:
-                    print(f"\n  {COLORS['DANGER']}[BLOCKED]{r} {result['response']}")
+                    print(f"\n  {COLORS['DANGER']}[BLOCKED]{r} {printable(result['response'])}")
                 else:
                     if result.get("sanitized"):
                         print(f"\n  {COLORS['WARN']}[SANITIZED]{r}")
-                    print(f"\n  {result['response']}")
+                    print(f"\n  {printable(result['response'])}")
+                    if result.get("error"):
+                        print(f"  {result['error'][:500]!r}")
                 print()
 
             except (KeyboardInterrupt, EOFError):
@@ -1205,7 +1399,7 @@ def main():
         if firewall.stats["total_requests"] > 0:
             print()
             if args.json:
-                print(json.dumps(firewall.get_stats(), ensure_ascii=False, indent=2))
+                print(json_text(firewall.get_stats()))
             else:
                 print_stats(firewall.get_stats())
         return
@@ -1243,7 +1437,7 @@ def main():
         # `proxy_host` comes from config, so sharing stays possible; it is
         # now a decision someone makes rather than one they inherit.
         _host = config.proxy_host
-        server = HTTPServer((_host, config.proxy_port), FirewallProxyHandler)
+        server = BoundedHTTPServer((_host, config.proxy_port), FirewallProxyHandler)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -16,6 +16,7 @@ One detector, one model, nothing left to drift.
 from __future__ import annotations
 
 import pathlib
+import re
 
 import gradio as gr
 
@@ -48,6 +49,18 @@ def _method_score(result, name: str) -> float:
         if m.name == name:
             return m.score
     return 0.0
+
+
+def _code_cell(text: str) -> str:
+    """`text` as code inside a Markdown table cell, whatever it contains.
+
+    The author of the analysed text may be the attacker. Every character that
+    could end the cell or start markup becomes a character reference, which
+    Markdown shows as that character and never reads as syntax.
+    """
+    one_line = re.sub(r"\s+", " ", text)
+    shown = "".join(c if c.isprintable() or c == "\u200d" else c.encode("unicode_escape").decode() for c in one_line)
+    return "<code>" + re.sub(r"[^\w ]|_", lambda m: f"&#{ord(m.group())};", shown) + "</code>"
 
 
 def analyze(text: str):
@@ -88,7 +101,7 @@ def analyze(text: str):
     if result.regex_detections:
         details += "### Regex detections\n\n| Rule | Severity | Matched |\n|------|----------|---------|\n"
         for d in result.regex_detections:
-            details += f"| {d.get('pattern', '?')} | {d.get('severity', '?')} | `{d.get('match', '')}` |\n"
+            details += f"| {d.get('pattern', '?')} | {d.get('severity', '?')} | {_code_cell(d.get('match', ''))} |\n"
 
     if result.top_terms:
         details += "\n### TF-IDF top terms\n\n| Term | Score |\n|------|-------|\n"
@@ -157,10 +170,11 @@ with the package.
 -- offensive and defensive AI/LLM security tools. For educational and authorised
 security testing only.
 
-**Honest limits:** the score is a hybrid heuristic, not a verdict. On a 5-fold
-holdout it reaches F1 0.93 at the default threshold, with recall 0.88 and
-precision 0.99 -- so roughly one attack in eight still gets through. The numbers
-and the method are in the
+**Honest limits:** the score is a hybrid heuristic, not a verdict. The version 0.7.1 of the
+package catches 88% of this toolkit's attacks when it has not seen them,
+and it flags a lot of ordinary text: 13% of questions, 20% of single sentences
+and 57% of longer answers from public conversations. The
+numbers and the method are in the
 [README](https://github.com/WRG-11/ai-security-toolkit#how-the-detector-is-measured).
 
 **OWASP coverage:** LLM01 (prompt injection), LLM02 (information disclosure),

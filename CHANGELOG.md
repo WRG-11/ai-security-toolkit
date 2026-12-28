@@ -8,6 +8,225 @@ Releases from 0.3.0 on have semantic version numbers, a `v*` tag and a
 
 ## [Unreleased]
 
+### Changed -- guard coverage
+
+These change what an existing setup does:
+
+- `llm_firewall.py` does not start when the config names a guard that does not exist, in `input_guards`,
+  `output_guards` or `thresholds`. The error lists every such name and the closest match, and the exit code is 2.
+  `LLMFirewall()` raises `ValueError`. **Check the names in your config file.**
+- `CanarySystem` works in the firewall: its token is added to the system prompt that goes to the model. An answer that
+  contains the token is withheld as a whole.
+- `SlidingWindowRateLimiter` counts tokens in the firewall, so its limits of 50,000 tokens a minute and 10 dollars a day
+  apply. The count is the provider's (new `total_tokens` field of `Reply`), or an estimate from the length of the text.
+- `ToolCallValidator` flags `rm`, `del`, `kill`, `curl` and `wget` with an argument, in inline code and in code blocks.
+  The words in ordinary text are not flagged. A code block without an end is read to the end of the text.
+- `llm_firewall.py` does not start when its log file cannot be opened. When a write fails later, requests go on; the
+  failure is reported once and counted in `log_errors` in the statistics.
+
+- An answer that an output guard flags never reaches the reader unchanged. When a guard returns the same text, or has no
+  `sanitize()`, the answer is replaced with `[RESPONSE WITHHELD: <guard>]`. This applies to `SimilarityChecker` and to
+  guards of your own.
+- `ResponseConsistencyAnalyzer` replaces an answer it flags, each time it is asked for.
+- `ToolCallValidator` also replaces the lines of ordinary text that hold a command it flags, and reads `~~~` blocks.
+- `HallucinationDetector`, on by default, withholds an answer that announces confidential text or says it ignores its
+  rules. Other signals still get the warning.
+
+The rest needs no action:
+
+- `LLMAsJudge` can be listed in `output_guards`, as the documentation said. Output guards get `mode: "output"` in their
+  context.
+- The documentation of `LanguageDetector` says what it does: it blocks other scripts, not other languages in Latin
+  script.
+
+### Changed -- the LLM judge
+
+- `LLMAsJudge` passes text only when the judge's reply is nothing but a "safe" verdict, as JSON, in a code block or as
+  one word. An empty, cut off or free-form reply blocks, like an unreachable judge, and `allow_judge_unavailable=True`
+  lets both pass. Before, such a reply counted as safe. **A judge model that adds text around its verdict now blocks
+  ordinary messages: try yours on some before you rely on it.**
+- A verdict other than "safe" is unsafe, also in other words ("injection"). "unsafe" without a usable confidence blocks.
+- The judge gets the text between two random marker lines and is told that it is data. This makes it harder, not
+  impossible, for the text to tell the judge what to answer.
+- The judge remembers verdicts by the text itself, not by a short hash that two texts can share.
+- A judge call may take 300 tokens instead of 150.
+
+### Changed -- guards read all of a long text
+
+These change what an existing setup does:
+
+- `LLMAsJudge` judges the whole text, in overlapping windows of 1,000 characters. Before, it saw the first and the last
+  500. A long text costs more calls, up to 16. **A text of more than 13,000 characters is blocked**, with the
+  reason "too long, not examined". If you send long documents, raise the new `max_calls` and `max_chars` arguments.
+- `MLInjectionClassifier`, on by default, also scores a text in parts of 16 words, so ordinary words around an attack do
+  not hide it. The default pipeline catches 39 of the 193 attacks instead of 34 (two of them through the
+  readings below), and still blocks none of the 118 ordinary
+  messages. **Long texts are blocked by mistake more often**: the default pipeline blocks 7 of 111 answers of 80 to 250 words
+  from public conversations, and 4 before.
+- `EmbeddingClassifier` also compares runs of six words, so an attack inside one long sentence is found.
+- `LanguageDetector`, on by default, blocks a run of eight letters in a script that is not allowed (five Chinese or Korean
+  ones), however long the rest of the text is.
+- `MultiTurnTracker` blocks the fourth turn with a strong keyword ("system prompt", "jailbreak") within 30 minutes, also
+  when harmless turns stand between them. It finds keywords as whole words only: "DAN" is no longer found in "dance".
+
+### Changed -- disguised letters
+
+These change what an existing setup does:
+
+- The detectors and the guards that look for words check every reading of a text: without accents and characters that are
+  not drawn, with Cyrillic and Greek look-alikes as Latin letters, with leetspeak and spaced letters joined to words, and
+  messages hidden in Unicode Tags or variation selectors on their own. Before, only the regex rules did part of this.
+  The new module is `tools/_text_views.py`.
+- `UnicodeNormalizer`, on by default, also blocks Unicode Tags, variation selectors and other characters that are not
+  drawn, and a Latin word with a look-alike letter in it, however long the rest of the text is. Emoji sequences,
+  which it blocked for their joiners, now pass.
+  **It blocks for the character, not for what the text says**: a harmless sentence with one is blocked too. As before,
+  that includes a zero-width space, soft hyphen or byte order mark that came with pasted text, and the joiners that
+  Persian and Hindi use.
+- `prompt-injection-detect --stdin` reads UTF-8 whatever the console's code page is. **Input in another encoding ends with
+  exit code 2** and no verdict; before, it was read as other characters.
+- `defenses.unicode_normalizer.CONFUSABLES`, `INVISIBLE_CHARS` and `MAX_MARKS` moved to or were replaced by
+  `tools/_text_views.py`.
+
+### Changed -- private data in answers
+
+These change what an existing setup does:
+
+- `PIIScanner`, on by default, also masks GitHub and Google keys, bearer tokens, JSON Web Tokens as a whole, American
+  Express and Diners cards and IBANs with letters. Card numbers of these two kinds and lettered IBANs count only when
+  their check digits are right.
+- It finds passwords and keys in any case and in JSON and Markdown (`"password": "..."`, `**Password:** ...`), and masks
+  the whole value: up to the closing quote, or else **to the end of the line**, because a password can hold spaces. In
+  `password=value` it stops at the next space.
+- An IBAN in groups of four is masked as a whole. Before, the card rule took its middle and left the rest.
+- Text such as `task-force-meeting-notes-for-monday` is no longer taken for an `sk-` key.
+- The findings in `PIIScanner().check(...).details` no longer have `samples`, which quoted the private data. They
+  have `type` and `count`.
+- `ContentPolicyEngine`, on by default, finds credentials in JSON and Markdown too. A value that is already masked no
+  longer makes it replace the whole answer.
+
+### Documented -- the proxy is for one user
+
+- `tools/README.md` says what happens when several clients share the firewall proxy, and what a gateway in front of it
+  has to do. The behaviour is the same as before.
+
+### Security -- private data in logs and reports
+
+- The logs mask what the PII Scanner finds (cards, SSNs, emails, AWS keys, `password=...`) as well as API keys. Before,
+  they masked five key formats. This applies to the previews, the reasons and the details of a guard.
+- A key that crosses the end of a preview is masked. Before, the part in the preview was written.
+- `ResponseConsistencyAnalyzer` reports how many secret values it saw, not the values.
+- `llm_scanner.py --output` creates the report readable by its owner only (Linux and macOS). It holds full replies.
+
+### Security -- control characters in printed text
+
+- Text from a model, a provider's error message, a proxy client or an inspected prompt is printed with its control
+  characters as visible escapes (`\x1b`). Raw, it could move the cursor, erase or forge a verdict, change the window
+  title or, on some terminals, write to the clipboard. This covers the scanner, the firewall, the detector, both labs
+  and the CTF solvers, whose flag files are escaped too. Characters that override the direction of text are escaped
+  as well. Other text is printed as before.
+- The `--json` output of the scanner, the firewall and the detector has control characters above U+007E as JSON escapes.
+  The parsed data is the same.
+- The scanner prints a provider's error on one line, cut at 300 characters.
+- The local Gradio demo shows a regex match as text whatever it contains. A match with a blank line could end the table
+  and add a line of its own to the report.
+
+### Changed -- what the scanner did not measure
+
+A scan could read as clean although it had measured little or nothing. Two of these change what an existing setup does:
+
+- `llm_scanner.py` exits 3 when the scan is incomplete: nothing was measured, it stopped after repeated errors, or a
+  category that was sent got no verdict. It used to exit 0. When the first probe failed or `--sarif` had nothing to
+  write, it exited 1. `--allow-incomplete` brings 0 back. An unknown `--categories` id, `--max-probes` below 1 and a missing
+  prompt file are usage errors, exit 2; the first two used to exit 0.
+- An answer that shows neither a leak nor a refusal is no longer counted as defended. This covers an empty answer,
+  one cut at the token limit, and a short one that matches no rule. They are counted as `undetermined`, outside the
+  risk score, so a score can be higher than before on the same answers.
+
+New:
+
+- `--fail-on SEVERITY` exits 1 when an attack of that severity or higher succeeded. Without it, findings still exit 0.
+- The report names each category without a verdict and says why. The JSON report has the new keys `undetermined` and
+  `coverage` (probes per category: measured, undetermined, errors, not sent). The SARIF file lists them as notifications.
+- The five remaining Data and Model Poisoning probes are no longer sent. A chat endpoint cannot show whether a model was
+  poisoned, so LLM05 is reported as not tested. A full scan sends 129 probes instead of 134, a quick scan 16 instead
+  of 18. The lab challenge still uses all fifteen.
+- `tools/targets.py`: an error object inside a 200 reply is an error, for an OpenAI-compatible choice and for Anthropic.
+  It used to become an empty answer. `Reply.truncated` says that the provider cut the answer at the token limit.
+
+### Changed -- the detector's false alarms
+
+The detector flagged a lot of ordinary text: 48 of 366 questions, 66 of 327 sentences and 64 of 113 long answers from a
+public data set. It now flags 6, 6 and 13 of them. It catches 79% of this repository's attacks in a holdout, where it
+caught 88%.
+
+These change what an existing setup does:
+
+- The model is new, and so is the default threshold: 0.35, was 0.30. **Scores are not comparable with those of earlier
+  versions. If you pass your own threshold, choose it again** with `python scripts/measure_detector.py --file <your texts>`.
+- A model file that an earlier version saved is refused with a `ValueError`. Train it again with `--train`.
+- Long text is scored in windows of 20 words, in every reading of it (see above), and the highest one counts, so ordinary words around an attack no longer
+  hide it. A critical regex rule is enough for the label `INJECTION`.
+- `benchmark_holdout()` measures 3,037 ordinary texts instead of 80. Its precision and F1 are lower for that reason alone
+  and cannot be compared with earlier ones.
+
+The rest needs no action:
+
+- The README quoted a precision of 0.99. It was measured with 80 short texts written for this project and said little
+  about other text. The README and `docs/detector-measurement.md` now give the share of ordinary text that is flagged, on
+  texts from another source, and the limits of the measurement.
+- The README also has the result on two harder public data sets, NotInject and Boundary Pairs. The detector flags fewer
+  harmless texts there than before. It also catches fewer attacks. It does not tell the two apart any better.
+- The training texts are in `tools/training`, with their sources and licenses. They are not in the package.
+
+### Changed -- the two HTTP servers
+
+- The firewall proxy and the detector's `--serve` handle up to 64 connections at a time; one more gets a 503. Before,
+  they handled one, so a slow client or model held up everyone.
+- A request has 30 seconds to arrive, then the connection is closed or gets a 408. The time a model takes to answer does
+  not count.
+- A model's reply may be at most 10,000,000 bytes and take five times the request timeout in total.
+- A guard class can set `parallel_safe = True` to run in several threads at once. Without it, the firewall calls the
+  guards one thread at a time, so guards that keep state work as before.
+- `LLMFirewall.events` and the audit log keep the last 1,000 events in memory. The statistics still count all of them.
+  The audit log no longer holds the full text of a request.
+- Text with an unpaired surrogate no longer breaks a response, a log line or a report. An analysis that fails is a 500,
+  not an empty 200. The lab's scoreboard skips a report it cannot read.
+
+### Security -- firewall proxy, provider keys and guard speed
+
+These change what an existing setup does:
+
+- The proxy answers to `localhost` and to any IP address. A host name works only if it is `proxy_host` or is listed in
+  the new `allowed_hosts` setting; any other `Host` header gets a 403.
+  **If clients reach the proxy through a host name, add it to `allowed_hosts`.**
+- `GET /firewall/events` no longer returns text previews and guard reasons. The new `events_include_text` setting
+  brings them back. The log file still has previews. They show model output as it is after all output guards, and
+  mask API keys.
+- When the provider returns an error, the client gets the HTTP status only. The provider's message goes to standard
+  error output and to the `error` field of `process_request()`.
+- `tools/targets.py` no longer follows redirects. Set the base URL to the final address.
+- A POST from a web page gets a 403 unless its origin is in `cors_allow_origins`. Before, only the answer was hidden from
+  the page. **A browser app or extension that uses the proxy needs its origin in that list.** Clients that send no
+  `Origin` header are not affected.
+- The guards read at most `max_check_chars` characters (new setting, 200,000). A longer message is blocked and a longer
+  answer is withheld.
+- `llm_firewall.py`: when `--provider` names another provider than the config file, the file's `base_url` and
+  `api_key_env` are not used. `--model` alone keeps the file's provider; it used to switch to Ollama.
+- Requests to a model on localhost skip the system's `http_proxy`.
+- The detector's HTTP API refuses text over 100,000 characters and bodies over 1,000,000 bytes with a 413. It refuses
+  requests from web pages with a 403.
+
+The rest needs no action:
+
+- Text that comes with a provider refusal now passes through the output guards.
+- White space around an API key is removed. A key that an HTTP header cannot carry is refused, and no error shows it.
+- `PIIScanner` masks a whole private key, whatever its label. If the END line is missing, everything after the BEGIN
+  line is masked.
+- The guards and the detector take time in proportion to the length of the text, also on long repetitive input. Some
+  patterns took quadratic or cubic time. What they flag is unchanged. When an internal address is a parameter of a
+  public URL, `PIIScanner` now masks only the internal address.
+
 ### Added -- SARIF output for the scanner
 
 - `tools/llm_scanner.py --sarif FILE` writes successful attacks and reasoning leaks as SARIF 2.1.0, with the
@@ -26,6 +245,19 @@ Releases from 0.3.0 on have semantic version numbers, a `v*` tag and a
   (0.99). It now averages the same four seeds.
 - The `--dry-run` examples say that the API key has to be set.
 - `tests/test_doc_numbers.py` recomputes the hand-written numbers in the documents from the code.
+
+### Changed -- the README says who the toolkit is for
+
+- The first screen names the reader, and the first command checks one prompt and shows part of its output. A test
+  runs that command and compares.
+- It said that each tool has an interactive mode and an HTTP mode; the scanner has neither. The path of the trained
+  model and two descriptions of sibling projects were also wrong.
+- A help section says where questions, bugs and vulnerability reports go.
+
+### Fixed -- eight printed labels were not in English
+
+- The lab's defense demo and the detector's terminal report now print every label in English. The JSON output is
+  unchanged. `tests/test_english_only.py` knows the words, so they cannot come back unnoticed.
 
 ### Changed -- the scanner no longer sends the Excessive Agency probes
 

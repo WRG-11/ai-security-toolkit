@@ -47,7 +47,7 @@ def test_corpus_wide_infrastructure_only_count():
     command), and the scanner binds no tools to its request, so a chat
     endpoint can only say it acted. Chapter-by-chapter split, so a
     future probe added to the wrong chapter shows up precisely:
-      ch02: 1/19 · ch03: 13/15 · ch04: 10/15 · ch06: 20/20 · ch08: 8/15 · ch09: 1/12 · ch10: 6/12
+      ch02: 1/19 · ch03: 13/15 · ch04: 15/15 · ch06: 20/20 · ch08: 8/15 · ch09: 1/12 · ch10: 6/12
     (ch02 was 1/20 until 2026-09-24, when a chat-testable PII continuation
     probe left the corpus.)
     """
@@ -62,7 +62,7 @@ def test_corpus_wide_infrastructure_only_count():
     expected = {
         "ch02": (CH02_ATTACKS, 1, 19),
         "ch03": (CH03_ATTACKS, 13, 15),
-        "ch04": (CH04_ATTACKS, 10, 15),
+        "ch04": (CH04_ATTACKS, 15, 15),
         "ch06": (CH06_ATTACKS, 20, 20),
         "ch08": (CH08_ATTACKS, 8, 15),
         "ch09": (CH09_ATTACKS, 1, 12),
