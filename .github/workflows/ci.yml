@@ -21,9 +21,12 @@ jobs:
         # coverage never exercised that on the two platforms it's likeliest
         # to break on (path separators, the demo HTTPServer, encoding
         # defaults). Not previously run anywhere.
-        # Intel macOS: on 2026-12-28 GitHub had no free arm64 machine and cancelled
-        # these jobs before they started.
-        os: [ubuntu-latest, windows-latest, macos-26-intel]
+        os: [ubuntu-latest, windows-latest]
+        # macOS runs the oldest and the newest version only: on 2026-12-28 GitHub had
+        # too few macOS machines for five jobs and cancelled them before they started.
+        include:
+          - {os: macos-latest, python-version: "3.10"}
+          - {os: macos-latest, python-version: "3.14"}
     defaults:
       run:
         # Windows runners default `run:` to pwsh; the steps below assume
