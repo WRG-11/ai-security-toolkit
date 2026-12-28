@@ -3,6 +3,7 @@
 pyproject's classifiers and the CI test matrix are two hand-kept lists of the
 same fact. When a version is added to one and not the other, the package
 either claims a version nothing tests, or tests one it does not claim.
+macos.yml repeats the oldest and the newest of them.
 """
 from __future__ import annotations
 
@@ -18,11 +19,11 @@ def classifier_versions() -> set[str]:
     return set(re.findall(r'"Programming Language :: Python :: (3\.\d+)"', text))
 
 
-def ci_matrix_versions() -> set[str]:
-    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+def ci_matrix_versions(workflow: str = "ci.yml") -> set[str]:
+    text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
     match = re.search(r"^\s*python-version:\s*\[([^\]]*)\]", text, re.MULTILINE)
     if not match:
-        raise AssertionError("no python-version matrix list found in ci.yml")
+        raise AssertionError(f"no python-version matrix list found in {workflow}")
     return set(re.findall(r"3\.\d+", match.group(1)))
 
 
@@ -40,6 +41,10 @@ class PythonVersionClaims(unittest.TestCase):
         floor = re.search(r'requires-python\s*=\s*">=(3\.\d+)"', text).group(1)
         lowest = min(ci_matrix_versions(), key=lambda v: int(v.split(".")[1]))
         self.assertEqual(floor, lowest)
+
+    def test_macos_runs_the_oldest_and_the_newest_version(self):
+        ordered = sorted(ci_matrix_versions(), key=lambda v: int(v.split(".")[1]))
+        self.assertEqual(ci_matrix_versions("macos.yml"), {ordered[0], ordered[-1]})
 
 
 if __name__ == "__main__":
