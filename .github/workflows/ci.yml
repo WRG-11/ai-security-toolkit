@@ -21,7 +21,9 @@ jobs:
         # coverage never exercised that on the two platforms it's likeliest
         # to break on (path separators, the demo HTTPServer, encoding
         # defaults). Not previously run anywhere.
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Intel macOS: on 2026-12-28 GitHub had no free arm64 machine and cancelled
+        # these jobs before they started.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
     defaults:
       run:
         # Windows runners default `run:` to pwsh; the steps below assume
