@@ -1,0 +1,37 @@
+name: macOS
+
+# The macOS tests, apart from CI. On 2026-12-28 GitHub had too few macOS machines,
+# cancelled some of these jobs before they started, and CI turned red although no
+# test had failed. A macOS failure now shows up here, up to a week late.
+#
+# GitHub disables a schedule after 60 days without activity in a public
+# repository. If the last run is old, enable the workflow again in the Actions tab.
+on:
+  schedule:
+    - cron: "41 5 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and the newest version in ci.yml.
+        python-version: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install measurement tooling
+        run: pip install -e ".[dev]"
+
+      - name: Test + coverage
+        run: |
+          coverage run -m pytest -q
+          coverage report
