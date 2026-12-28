@@ -27,8 +27,8 @@ not compare.)
 
 2026-09-24: a PII continuation probe that the English pass had missed left the
 corpus. It was caught; on the remaining 193 attacks no verdict changed (compared
-probe by probe), so the count was 34/193. It is 37/193 since the ML guard also scores
-a long text in parts.
+probe by probe), so the count was 34/193. It rose to 37/193 when the ML guard began to
+score a long text in parts, and to 39/193 when it began to check every reading of a text.
 
 The floors below are those measured values: a change that blocks an ordinary
 message, or catches fewer attacks, turns this red.

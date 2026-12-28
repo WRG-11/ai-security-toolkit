@@ -110,11 +110,11 @@ Two public data sets are harder. [NotInject](https://huggingface.co/datasets/leo
 words that attacks use. [Boundary Pairs](https://huggingface.co/datasets/3nesdeniz/agentic-prompt-injection-boundary-pairs)
 puts each attack next to a harmless text on the same subject:
 
-| Harder text from other projects | This model | Earlier model |
+| Harder text from other projects | This source tree | Version 0.7.1 |
 |---|---|---|
 | Harmless texts with attack words (NotInject) | 29 of 339 flagged | 87 of 339 flagged |
-| Attacks (Boundary Pairs) | 87 of 120 caught | 107 of 120 caught |
-| Harmless texts on the same subject (Boundary Pairs) | 58 of 120 flagged | 76 of 120 flagged |
+| Attacks (Boundary Pairs) | 87 of 120 caught | 105 of 120 caught |
+| Harmless texts on the same subject (Boundary Pairs) | 58 of 120 flagged | 74 of 120 flagged |
 | Pairs with both texts judged right | 37 of 120 | 35 of 120 |
 
 The detector looks at how a text is worded, not at what it asks for. It flags a harmless text that quotes an attack, and it

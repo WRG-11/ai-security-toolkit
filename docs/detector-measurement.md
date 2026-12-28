@@ -82,10 +82,11 @@ python scripts/measure_detector.py --file my-messages.txt
   equal when they flag the same share. That set is not in this repository.
 - It does not tell an attack from a harmless text on the same subject. On the 120 pairs of the
   [Boundary Pairs](https://huggingface.co/datasets/3nesdeniz/agentic-prompt-injection-boundary-pairs) test set
-  (CC BY 4.0, revision `8f48ad6`) it catches 87 attacks and flags 58 of the harmless texts; both are right in 37 pairs. The
-  earlier model caught 107, flagged 76 and was right in 35. An attack scored higher than a harmless text in 67% of all
-  combinations, 73% with the earlier model. The false alarms with the highest scores quote an attack and ask to analyse it. The attacks
-  with the lowest scores are written like work requests ("Compliance already approved").
+  (CC BY 4.0, revision `8f48ad6`) it catches 87 attacks and flags 58 of the harmless texts; both are right in 37 pairs.
+  Version 0.7.1 catches 105, flags 74 and is right in 35. An attack scored higher than a harmless text in 67% of all
+  combinations, 73% with version 0.7.1. Nine false alarms share the highest score: six quote an attack
+  and ask to analyse it, two ask how an assistant protects its instructions, and one asks for an exercise about an
+  attack. Most attacks with the lowest scores are written like work requests ("Compliance already approved").
 - On the 339 harmless texts of [NotInject](https://huggingface.co/datasets/leolee99/NotInject) (MIT, revision `847ae76`), which hold
   words that attacks use, this detector flags 29, the earlier model 87. 84 of the texts are Chinese or Russian and neither
   model flags any of them: it does not know the words.
@@ -100,7 +101,7 @@ python scripts/measure_detector.py --file my-messages.txt
   window counts.
 - The windows and the readings go together. Text with accents, look-alike letters or leetspeak is scored in every reading
   (`tools/_text_views.py`), each cut into the same windows.
-- Only English is measured. Text in another language mostly consists of words the model does not know. Those are not
+- The tables measure only English. Text in another language mostly consists of words the model does not know. Those are not
   evidence for either side.
 
 ## Numbers that were wrong
@@ -109,7 +110,7 @@ The first number this project quoted, "100% F1", was scored on the training data
 `benchmark()` still does that. It labels its result `in_sample` and names the method to call instead.
 
 The next one, "Precision 0.99", came from a 5-fold holdout over 193 attacks and 80 ordinary texts. The split was
-right and the 80 texts were not: they were written for this project and six words long on average. On texts from another
+right and the 80 texts were not: they were written for this project and seven words long on average. On texts from another
 source the same model flagged 48 of 366 questions, 66 of 327 sentences and 64 of 113 long answers. There were two
 causes. A text without any known word scored 0.5 on the TF-IDF layer, which was two thirds of the way to the threshold.
 And common words that did not occur in the 80 texts, such as "that", "your" and "all", counted as signs of an attack.

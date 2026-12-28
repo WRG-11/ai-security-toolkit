@@ -1,7 +1,7 @@
 """Numbers and facts the documents state, recomputed from the code.
 
 The `METRIC` markers cover counts that are stamped; `test_firewall_benchmark.py`
-covers 37/193. These are the ones written by hand.
+covers 39/193. These are the ones written by hand.
 """
 from __future__ import annotations
 
